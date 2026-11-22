@@ -1,6 +1,25 @@
-# TwinQuadArsenal v1.3.33
+# pbz_combat_unlocked v1.3.45
 
-Phantom Blade Zero 影之武装扩展 mod：4 主武器 + 4 影之武装（副武器）八槽体系，翔虫式易武能量闸门。
+《影之刃零 Phantom Blade Zero》武器/影之武装扩展 mod：**4 把主武器 + 4 把影之武装（Phantom Edge）八槽体系，无冷却无缝切换，闪避取消切换，切换继承连招**。
+
+## 核心功能一览
+
+- **八槽体系**：4 把主武器 + 4 把影之武装（Phantom Edge）自由编排
+- **无 CD 无缝切换**：主武器与影之武装默认都**没有切换冷却**，随时切换、连段不中断（可在配置里恢复旧版能量闸门节奏）
+- **原生键循环**：不写死键位，读取游戏「控制」菜单里绑定的切换武器/切换影之武装键，按槽位 1→2→3→4→1 顺时针循环（支持鼠标侧键/键盘/手柄）
+- **闪避取消切换**：切换武器/影之武装的动画期间按闪避（手柄 R1 / 键盘 Shift）立即取消动画并触发闪避，所有武器一致
+- **切换继承连招（行云流水扩展）**：切武器动画被闪避取消或切换正常完成后，新武器下一击继承上一把武器的连招输入序列（A / AA / AB / AAB / ABB / B / BB / BBB…，混合连招同样支持）；新武器缺少该分支时自动按“同长度同结尾 → 最长同结尾”回退
+- **双环 HUD**：主/副武器双环大菱形布局、冷却环「白条扫开」、被拒闪红、暗源漩涡/精纯杀气重定位、Q 键提示隐藏
+- **装备界面增强**：4+4 卡槽、鼠标两击操作、原生选择器、已装备标记修正、影之武装卡面使用游戏原生卡面纹理（whiteF `T_Icon_ShaqiWeapon_*`）即时刷新
+- **安全**：纯 UE4SS Lua 脚本，不修改任何游戏本体文件；状态只写 mod 自己的 `Scripts` 目录
+
+## 与 PhantomArsenal / TwinQuadArsenal 的关系
+
+本 mod 是 **PhantomArsenal 与 TwinQuadArsenal 的改良整合版**：
+
+- 八槽体系、易武能量节奏、双环 HUD、原生键循环与装备界面鼠标操作等基础来自 PhantomArsenal / TwinQuadArsenal 系列的持续迭代；
+- 本版在两者基础上重构/修复了：HUD 半透明紫色虚影、精纯杀气数字旋转错位、影之武装切换卡面纹理族错误（歪/小/串图）、切换图标放大卡顿、菜单打开卡顿、行云流水连招继承（A/B/混合连招）、切武器闪避兜底等；
+- 项目更名为 `pbz_combat_unlocked`，作为该系列后续维护线（功能与上一版 TwinQuadArsenal v1.3.44 完全一致，仅更名）。
 
 ## 核心特性
 
@@ -31,6 +50,7 @@ Phantom Blade Zero 影之武装扩展 mod：4 主武器 + 4 影之武装（副�
 - 暗源漩涡与数字、精纯杀气图标与数字重定位对齐，Q 键提示隐藏
 - **修复装备界面与 HUD 图标一直显示旧武器**：v1.1 把状态写到不存在的 `ProjectPBZ/Saved/PhantomArsenal`，写入静默失败，导致重新装配武器后槽位图标不刷新。v1.2 将状态文件写到 mod 自己的 `Scripts` 目录（不写游戏目录），并且写盘失败时也会先在内存生效，装备界面、双环图标与当前槽位高亮都会立刻刷新
 - 影之武装四槽菱形布局，卡片图渲染，等级角标原生样式
+- **卡面纹理预加载（v1.3.40）**：进入游戏后（菜单还没打开时）就按 HUD 图标路径推导并 `LoadAsset` 预加载真正的卡面纹理 `T_Icon_ShaqiWeapon_*` / `T_ShaqiWeapon_*`，第一次打开装备菜单四张卡面就是正确纹理，不再先回退 HUD 图标族（歪/小）；确实拿不到时才会在开启动画结束后做一次性纹理盘点兜底
 - **影之武装菜单支持鼠标**：装备界面点一次选中影之武装格，再点同一格打开原生选择器；选择器内点一次选中、再点已选中的卡片确认（空格确认仍然可用）
 - **影之武装图标即时刷新**：换装确认后装备栏卡片图标立即重绘（随后 2 秒内每 0.1 秒再确认一次），不需要退出再进菜单
 - **选择器已装备标记修正**：原生武器/影之武装选择器里的「已装备/已选择」标记只显示在当前编辑槽位所分配的武器上（不再显示在原生物理配对的两把武器上）
@@ -44,11 +64,11 @@ Phantom Blade Zero 影之武装扩展 mod：4 主武器 + 4 影之武装（副�
 
 1. 关闭游戏
 2. 安装 UE4SS：解压 UE4SS 包，将 `dwmapi.dll` 和 `ue4ss\` 文件夹放入游戏目录 `PBZ\platform\steam\` 下（与 PBZ.exe 同级）
-3. 将 `TwinQuadArsenal` 文件夹放入 `PBZ\platform\steam\ue4ss\Mods\` 目录
-4. 确认 `TwinQuadArsenal\enabled.txt` 文件存在（内容随意，UE4SS 只检查文件是否存在）
-5. 通过 Steam 启动游戏并读取存档，`platform\steam\ue4ss\UE4SS.log` 中出现 `[TwinQuadArsenal] v1.3.33 loaded.` 即成功
+3. 将 `pbz_combat_unlocked` 文件夹放入 `PBZ\platform\steam\ue4ss\Mods\` 目录
+4. 确认 `pbz_combat_unlocked\enabled.txt` 文件存在（内容随意，UE4SS 只检查文件是否存在）
+5. 通过 Steam 启动游戏并读取存档，`platform\steam\ue4ss\UE4SS.log` 中出现 `[pbz_combat_unlocked] v1.3.45 loaded.` 即成功
 
-本 mod 为纯 UE4SS Lua 脚本，不修改任何游戏本体文件。卸载时删除 `Mods\TwinQuadArsenal` 文件夹即可。
+本 mod 为纯 UE4SS Lua 脚本，不修改任何游戏本体文件。卸载时删除 `Mods\pbz_combat_unlocked` 文件夹即可。
 会持久化的槽位分配写在 mod 自己的 `Scripts` 目录内：`loadout.ini`（主武器）、`secondary-loadout.ini`（影之武装）；`state.json` 只是运行时调试快照，可随时删除。游戏安装目录不会被写入。
 
 ## 按键
@@ -72,7 +92,7 @@ Phantom Blade Zero 影之武装扩展 mod：4 主武器 + 4 影之武装（副�
 
 启动/进战斗后 `platform\steam\ue4ss\UE4SS.log` 里应该能看到：
 
-- `[TwinQuadArsenal] v1.3.33 loaded.`
+- `[pbz_combat_unlocked] v1.3.45 loaded.`
 - `State directory: <mod Scripts 路径>`
 - `Player profile switch mapping: IA_SwitchWeapon -> <你的键>`（影之武装同理）
 - `Cycle keys (main-weapon): ...` / `Cycle keys (Phantom Edge): ...`（最终参与循环的键）
@@ -83,7 +103,19 @@ Phantom Blade Zero 影之武装扩展 mod：4 主武器 + 4 影之武装（副�
 - `WARNING: unexpected main-weapon switch ...`：说明游戏原生切换输入仍在同时触发（一次按键切换两格）。出现时请把日志发回，需要再加一层拦原生输入的补丁。
 - `Player key profile: save not readable at ...` / `no switch mappings in save`：说明没有读到你的游戏内改键（此时会用映射上下文里的键盘 1/2 兜底）。请把该行发回。
 - `Dark-source effect widgets moved with vortex: ...`：暗源消耗特效已跟随漩涡移动；若出现 `Dark-source overlay candidate: ...` 行说明该特效未被自动识别，请把这些行发回。
-- `ShaChi card slot N = <武器> painted via overlay/inner/FAILED`：影之武装卡片绘制路径诊断。
+- `ShaChi prewarm <武器>: card=<纹理名|pending> kind=<render|card|nil> hud=<HUD 图标路径>`：卡面预加载结果；`kind=render` 表示命中原生卡面纹理（正常）。
+- `ShaChi native icons <武器>: render(false)=<路径> ...`：原生取图接口（GetWeaponRenderIconFindTable / GetWeaponWhiteIconFindTable / GetWeaponIconFindTable / GetWeaponRenderIcon）的真实返回，用于确认卡面纹理来源。
+- `ShaChi native icons <武器>: renderF=soft:<路径> ; whiteF=nil ; iconF=soft:...`：原生取图接口的**原始返回**（v1.3.42 起 literal 调用并逐个打印，用于确认卡面到底从哪个接口来）。
+- `ShaChi harvest native/picker <武器>: <纹理名>`：从原生装备界面自带的影之武装按钮 / 原生选择器卡片上**直接拾取**到的卡面纹理名（`(texture)` 表示可用；非 texture 会标 `(not-texture)`）。
+- `ShaChi settle sources: 1=render,2=card,...`：菜单开启动画结束后每槽最终使用的纹理族（`hud` = 仍是 45° HUD 图标 = 需要继续修）。
+- `ShaChi inventory scan: missing=N` / `ShaChi inventory textures: ...` / `ShaChi card art learned: ...`：兜底纹理盘点（v1.3.41 起还用于确认未被 native 接口覆盖的槽位）。
+- `ShaChi slot icon slow: <武器> X ms (<kind>)`：单槽解析超过 25ms 才打印，用于定位菜单卡顿。
+- `ShaChi find tables <武器>: hud=... alt=...`：两套原生图标 find table 实际返回的路径。
+- `ShaChi helper: <函数名>`：背包里与卡面/图标相关的原生命名（一次性，用于找原生取卡接口）。
+- `ShaChi card icon for <武器>: <纹理名>` / `ShaChi card folder: <目录> (<纹理名>)`：卡面纹理解析成功及其真实目录（目录用 GetPathName→GetFullName→Outer 三级兜底记录）。
+- `ShaChi inventory textures: ...` / `ShaChi card art learned: ...` / `ShaChi card art upgraded: N slot(s)`：兜底纹理盘点结果（整个会话最多 3 次、间隔 ≥4 秒）。
+- `ShaChi card slot N = <武器> painted via overlay/inner/FAILED`：影之武装卡片绘制路径诊断（v1.3.40 起正常应为 overlay，FAILED 代表纹理完全拿不到）。
+- `Phantom Edge switch HUD: X.X ms`：切换影之武装时隐藏原生 HUD 残留的耗时（仅 >8ms 才打印，用于定位切换卡顿）。
 - `picker equipped marker not found` / `picker equipped marker widget: ...`：选择器已装备标记的识别情况，便于反馈。
 - `ShaChi mouse confirmed slot N: <武器>`：鼠标确认影之武装分配成功。
 - 按 F7 会输出槽位与当前循环键诊断报告。
@@ -109,6 +141,18 @@ Phantom Blade Zero 影之武装扩展 mod：4 主武器 + 4 影之武装（副�
 
 ## 版本历史
 
+- **v1.3.45（2026-11-22）**：项目更名为 **pbz_combat_unlocked**（原 TwinQuadArsenal）。mod 文件夹、日志前缀（`[pbz_combat_unlocked]`）、README、安装/排障文档与备份命名全部同步；功能与 v1.3.44 完全一致（更名不影响行为）。README 新增核心功能一览与“基于 PhantomArsenal / TwinQuadArsenal 改良版”说明。
+- **v1.3.44（2026-11-22）**：修“部分影之武装选中后显示成别的武器图标”。v1.3.43 日志抓到实锤：`ShaChi icon texture YouLongTou: Icon_Hud_Weapon_ShengMuXieShan (whiteF)`、`ShaChi icon texture KuYeSiZhuChuan: Icon_Hud_ShaqiWeapon_YouLongTou (whiteF)`——缓存里保存的 **UObject 指针被 GC 回收后地址被另一张纹理复用**，`valid()` 依然为真，于是画出了别人的图标。本版：① 卡面缓存从“存 UObject”改为**存 asset path**，每次绘制前用 `StaticFindObject/LoadAsset` 按路径重新取纹理（路径是稳定标识）；② 原生 getter 解析到的路径、路径探测、选择器/原生控件拾取、一次性盘点全部统一写入 path 缓存（`shachi_icon_paths`），UObject 仅作同帧/兜底；③ settle 时对探测失败项清空重试，不再缓存 false 的 UObject。
+- **v1.3.43（2026-11-22）**：修影之武装卡面“变小”。v1.3.42 日志（literal 调用后原生 getter 全部可用）拿到两套纹理的真实路径：**`whiteF` = `/Game/PBZContent/UI/Hud/Art/Temp_Render/T_Icon_ShaqiWeapon_<art>`（完整卡面图，24 把武器全有）**；`renderF` = 同目录 `T_ShaqiWeapon_<art>`（3D 渲染缩略图，四周大量透明边距 → 放进卡面就显得小）。v1.3.42 优先用了 renderF 所以图标变小。本版：① 卡面优先级改为 `whiteF(T_Icon_*) → renderF(T_*) → whiteT → renderT`，即首选完整卡面图；② 修 `GetWeaponRenderIcon`/`GetWeaponIcon` 探针参数个数（该 UFunction 需要 2 个参数，之前传 1 个导致日志里大量 stack trace）；③ 探针错误信息只保留首行（不再刷屏）。切影之武装“放大一下”的问题 v1.3.42 已修，本版保持。
+- **v1.3.42（2026-11-22）**：修“切换影之武装后图标放大一下”（用户视频确认的卡顿感）+ 卡面改为直接拾取原生卡面纹理。① v1.3.41 日志确认：所有武器的原生取图接口在预加载时返回空（`ShaChi native icons <武器>: no getter returned a value`），且 `update_buttons` 每帧其实没有被调用（`ShaChi settle sources`/`ShaChi inventory textures` 从未打印），所以 v1.3.40/41 的 settle 盘点和选择器盘点都没跑。② **切换图标放大**：定位到 HUD 影之武装目标菱形的切换特效把 scale 从 1.44 弹回 1.12、选中态又是 1.12（其余 0.95）——现在完全不再改 scale（白闪/透明度保留），切换时图标不再变大。③ **卡面**：新增“拾取原生正在显示的纹理”方案——打开原生影之武装选择器时，按每帧 4 张的预算遍历选择器卡片，读卡片 Image 的 Brush.ResourceObject（`find_inner_icon` + `brush_texture`），得到游戏自己加载的卡面纹理并缓存；装备界面自带的两个原生影之武装按钮同样拾取。④ 原生 getter 改为 literal 调用并打印原始返回（`renderF/whiteF/iconF/renderObj/iconObj`），下一轮日志可确认哪个接口可用。⑤ settle/盘点/拾取维护移到 `adapter:update_equipment` 每帧执行（不再依赖 update_buttons），新增 `ShaChi harvest ...`/`ShaChi picker harvest: N cards scanned` 日志。
+- **v1.3.41（2026-11-22）**：卡面纹理改为调用原生取图接口 + 修开菜单卡顿。实机日志（v1.3.40）确认：① 所有武器 `ShaChi prewarm card=pending`，说明按路径 LoadAsset 猜 `T_Icon_ShaqiWeapon_*`/`T_ShaqiWeapon_*` 在本 build 全部失败；② 菜单开一次要 ~2.3 秒（每槽 ~0.57 秒），就是每槽 20 次失败 LoadAsset 探测（每次 ~28ms）造成的；③ v1.3.40 的 `ShaChi helper:` 列出了原生取图接口：`GetWeaponRenderIconFindTable`、`GetWeaponWhiteIconFindTable`、`GetWeaponIconFindTable`、`GetWeaponRenderIcon`。本版：① 新增**原生卡面纹理解析**：优先调用上述接口（`(FName(id), false)` 再 `true`，最后 `GetWeaponRenderIcon` 直接对象），拿到 soft 路径后 LoadAsset，成功即缓存（`kind=render/white`），不再依赖猜路径；② 路径探测降级为**每个武器每会话最多 2 次 LoadAsset**（只在预加载阶段，不在菜单打开时执行）；③ 菜单打开时只做缓存查表 + HUD 兜底，不再有 20 次失败 LoadAsset，开菜单应恢复瞬时；④ 新增 `ShaChi native icons`、`ShaChi settle sources`、`ShaChi slot icon slow` 诊断；⑤ 一次性纹理盘点修到 update_buttons 外层（v1.3.40 时怀疑没跑），并记录 missing 数。
+- **v1.3.40（2026-11-22）**：修复 v1.3.39 卡面回归 + 卡面纹理首开正确 + 切换图标卡顿优化。① **v1.3.39 四槽卡面全部不显示（painted via FAILED）的根因**：v1.3.39 新增的 `soft_asset_path` 对 `GetWeaponIconFindTable` 的返回值直接调用 `:IsValid()`，该返回值在本 build 不是普通 UObject，调用直接抛错被外层 pcall 静默吞掉 → 每个槽位在写任何诊断日志之前就失败。本版所有 find-table 取值都不再对它调 `valid()`，只用 pcall 包裹已验证的 `GetObjectID()` / `GetPathName()` 访问器。② 卡面纹理改为**确定性预加载**：游戏内（菜单还没打开时）按 HUD 图标路径里的 art 后缀，用 `LoadAsset` 依次尝试 `T_Icon_ShaqiWeapon_<art>` / `T_ShaqiWeapon_<art>`（HUD 同目录 + 少量兄弟目录），成功即缓存；第一次打开菜单直接画卡面，不再首开回退 HUD 图标族（歪/小）。③ 删除 v1.3.37/38 的 0.5 秒 ×24 次重试与每次重试的 `FindAllOf("Texture2D")` 全局扫描（切换/换装卡顿来源）；仅当开启动画结束后仍有槽位是 HUD 图标时，做最多 3 次、间隔 ≥4 秒的一次性纹理盘点，按 art 后缀匹配已加载的 `T_*ShaqiWeapon_*` 卡面并缓存重绘（日志 `ShaChi card art learned` / `ShaChi card art upgraded`）；打开原生影之武装选择器时（选择器会给全部已拥有影之武装建卡、加载卡面纹理）也会补做一次盘点，把 4 张卡面一次学全。④ 卡面目录记录改为 `GetPathName` → `GetFullName` → `Outer+Name` 三级兜底（v1.3.38 的 `ShaChi card folder` 从未打印，就是因为 GetPathName 抛错被 pcall 吞掉）。⑤ 影之武装切换卡顿：隐藏原生 HUD 残留改为首次全量扫描后**缓存控件引用**，切换时只对缓存控件 `SetVisibility` / `SetRenderOpacity`，不再每次遍历两棵 HUD 树 + `FindAllOf("W_WeaponUI_C")`；周期巡检每 3 次（约 4.5s）才做一次全量扫描；HUD 图标 find-table 结果加缓存。新增切换耗时日志 `Phantom Edge switch HUD: X ms`（>8ms 才打印）。安全：没有新增深层反射/周期全局扫描，v1.3.34 之后确认过的防崩处理全部保留。
+- **v1.3.39（2026-11-22）**：卡面纹理来源继续深挖。实机日志（v1.3.38）确认：HUD 图标都在 `/Game/PBZContent/UI/Hud/Art/Icon_Hud_ShaqiWeapon_*`，部分武器的卡面纹理同目录可 `LoadAsset` 找到（YouLongTou/Hook），另一部分要等原生菜单加载后才被 `FindAllOf` 搜到 → 造成"第一次打开用 HUD 图标（歪）、第二次打开用卡面（变小/大小不一）"。本版：① 同时探测 `GetWeaponIconFindTable(id, false/true)` 两套 find table（日志 `ShaChi find tables ...`），若第二套直接指向卡面纹理则优先使用；② 一次性打印背包里与 Shaqi/Icon/Card/TableData 相关的函数名（日志 `ShaChi helper: ...`），用于找到原生卡图接口；③ 卡面目录记录更鲁棒（`GetPathName` 失败时用 Outer+Name 兜底，日志 `ShaChi card folder: ...`）；④ 由 HUD 目录推导更多兄弟目录（`/Hud/Art/`→`/Equipment/Art/`、`/Weapon/Art/`、`/WeaponCard/` 等）。切影之武装的顺滑更新不变。
+- **v1.3.38（2026-11-22）**：继续修影之武装卡面（ZhuoBiDun / ShachiHook 仍回退到 HUD 图标族 = 歪/小）。本版：① 记录每次成功加载的卡面纹理目录（日志 `ShaChi card icon for ...: <纹理名>` + `ShaChi card folder: <目录>`），后续槽位优先用同一目录 `LoadAsset` 直接加载；② 由 HUD 图标路径推导兄弟目录猜测（`/Card/`、`/HUD/`→`/`、父目录下 Card/Cards/Icon/Texture 等）；③ 每个 id 首次打印 `ShaChi hud path <武器>: <路径>` 便于定位真实目录结构；④ 命中 HUD 图标族后仍每 0.5 秒重试，直到换成真正的卡面纹理（`ShaChi card art upgraded`）。切影之武装的顺滑更新不变。
+- **v1.3.37（2026-11-22）**：修复影之武装卡面"第一张歪、第二张变小/朝向不一致"。实机日志确认：部分槽位（TieGongZhuQuanTao / ZhuoBiDun）在首次绘制时**卡面纹理尚未随原生菜单加载**，于是回退到 HUD 图标族（`Icon_Hud_ShaqiWeapon_*`，为 45° 菱形 HUD 设计，放到方形卡面会歪/小）；角度链全部为 0，说明旋转不是父级动画。本版：① 解析卡面纹理时新增"同目录改名"直接路径（把 `Icon_Hud_ShaqiWeapon_X` 改成 `T_Icon_ShaqiWeapon_X`/`T_ShaqiWeapon_X` 后用 LoadAsset 主动加载），不再完全依赖原生菜单加载时序；② 命中 HUD 图标族时，菜单打开期间每 0.5 秒重试一次（最多 24 次）直到换成真正的卡面纹理，成功时打印 `ShaChi card art upgraded: slot N = <武器>`；③ 保留 1.3.36 的角度补偿与轻量复检。切影之武装的顺滑更新不变。
+- **v1.3.36（2026-11-22）**：① 修复 v1.3.35 卡面仍空白：恢复 v1.3.33 的卡面纹理路径（HUD find-table 资源不是可用的 UTexture2D brush 源），取消"取不到纹理就隐藏覆盖层"的处理；② 新增**父级角度反向补偿**：装备面板开启动画会旋转原生父容器，覆盖层每 0.1 秒（开菜单/切换后 1.2 秒窗口）以及之后每 1 秒按父链角度和取反校正，保证卡面保持正立；③ 首次绘制恢复即时（不再延迟 0.25 秒）；④ 菜单动画结束 1.6 秒后一次性打印四槽的 `ShaChi card transform slot` 角度链，并打印 `ShaChi icon texture` 纹理来源，便于确认旋转是否来自原生父级。切影之武装图标的顺滑更新（按需重绘、无周期 brush 重建）保持不变。
+- **v1.3.35（2026-11-22）**：修复 v1.3.34 影之武装卡面消失。v1.3.34 把卡面纹理源改为 HUD find-table 资源，但该资源不是可被 `SetBrushFromTexture` 使用的 UTexture2D（材质/图集代理），卡面因此在部分槽位渲染成空白白块。本版恢复卡面纹理（`T_Icon_ShaqiWeapon_*` / `T_ShaqiWeapon_*`）为主来源；HUD 纹理仅在卡面纹理缺失时兜底，且必须通过 `IsA(Texture2D)` 校验；无可用纹理时隐藏覆盖层而不是留下白块。保留 v1.3.34 其余改进（首绘避开开启动画、1.2 秒角度复检、只在槽位 ID 变化时重绘、取消周期性重建 brush 与全局扫描）。新增日志 `ShaChi icon texture <武器>: <纹理名> (card/hud)`，以及菜单动画结束后一次性输出 `ShaChi card transform slot N: image=… stack=… box=… frame=…`，用于区分「入场动画」与「残留旋转」。
+- **v1.3.34（2026-11-22）**：HUD 资源区 + 影之武装菜单修复。① 修复 HUD 上「半透明紫色虚影/图标错位」：footer 里的临时材质 Image（factory）一直参与渲染、把精纯杀气材质重复画了一遍；同时总复位循环把被偷来的显示控件 RenderOpacity 强制归零，与原生 HUD 动画互相打架 → factory 折叠、显示类控件保留原生透明度。② 修复精纯杀气数字：原生 `PureShachiNum` 被游戏每帧写 RenderTransform（漂移 + 状态旋转），旧代码只校正一次 → 现在用自有 TextBlock 镜像显示其文本（固定正立在图标右侧 NUM_DX 处、每帧同步），失败自动回退原生路径（每帧角度归零 + 重钉）。③ 修复影之武装菜单卡片打开时旋转：各槽位卡图纹理来源不一致（HUD 图标族/卡片族混用、朝向不同）且首绘落在开启动画中途 → 统一优先用 HUD find-table 纹理（与日常 HUD 朝向一致，并去掉 FindAllOf 全局扫描），首绘延迟 0.25 秒避开动画，安装/切换后 1 秒内做角度复检。④ 修复影之武装切换图标卡顿：旧逻辑每 2 秒、换装后 2 秒内每 0.1 秒强制重绘，每次重建 Slate brush 并全量扫描纹理 → 改为仅槽位 ID 变化时重绘、纹理相同则跳过、取消周期性重绘，切换后 1 秒落定窗口内做轻量校验。新增日志 `ShaChi card transform slot N: ...` 与 `Kill-intent count: ...` 便于定位。
 - **v1.3.33（2026-11-22）**：① 连招继承扩展到**重攻击与混合连招**：不再只数 A 段，而是跟踪能力名里的输入序列 token（A/AA/AB/AAB/ABB/B/BB…，游戏能力名本身就是连招输入序列），切武器闪避取消或切换正常完成后，新武器第一击（A 或 B）会被替换成"上一序列 + 本次输入"对应的能力；新武器没有该分支时按"同长度同结尾 → 最长同结尾"回退。日志形如 `CARRY apply: ..._A_C -> ..._ABB_C (AB+B => ABB, match=exact, ...)`。② 修复切武器闪避"假成功"：闪避检测把常驻被动 `BP_PerfectDodgePassive_C` 误判成"闪避已开始"，导致不再重试/兜底——现在忽略 Passive 能力，只认 Dash/Dodge 蒙太奇或 AdvancedDash/SpecialDash 激活；兜底增强为最多 2 次输入重触发 + 2 次 GAS 直接激活闪避能力，日志 `Switch dodge: direct ability fallback 1/2 ...`、`FAILED to start a dodge`。
 - **v1.3.32（2026-11-22）**：修复"切武器动画被闪避取消后只有动画消失、没有闪避动作"。根因：取消切换能力后合成的 Enhanced Input 闪避输入经常在取消那一帧被输入组件吞掉，角色就停在原地。本版：① 取消切换后 20ms 校验闪避是否真的开始（蒙太奇含 Dash/Dodge/Evade，或 AdvancedDash/PerfectDodge 能力已激活）；② 未开始则重触发闪避输入（最多 2 次，间隔 70ms）；③ 仍未开始则通过 GAS 直接激活当前武器的闪避能力兜底（按武器 ID/AdvancedDash/Common 排序尝试）；④ 修正闪避检测——之前只认 dodge/evade/perfectstep/sidestep，不认识实际动画名里的 "Dash"，会在闪避已开始时误取消。日志新增 `Switch dodge: action=`、`retrigger N`、`dodge started (...)`、`direct ability fallback ...`、`FAILED to start a dodge`。
 - **v1.3.31（2026-11-22）**：修复 v1.3.30 连招继承的两个导致"不生效"的问题：① 实机确认 grant 容器里 `spec.Ability` 的名称带 CDO 前缀（`Default__GA_Hun_..._C`），v1.3.30 的段数解析因此全部失败、继承从未武装——现在解析前先去掉 `Default__`，`FindAllOf` 取消能力时同样用去前缀的类名；② 继承武装时机放宽：切武器**开始**时记录段数快照，切换动画**正常结束**（不只是被闪避取消）也会武装 3 秒继承窗口，闪避取消路径仍立即武装——所以"闪避按晚了一点、切换动画已经播完"也能继承。实测日志会输出 `CARRY snapshot / armed / apply / fallback`。

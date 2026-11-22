@@ -1,4 +1,4 @@
--- TwinQuadArsenal / REASSIGN BUTTONS
+-- pbz_combat_unlocked / REASSIGN BUTTONS
 -- Edit with the game CLOSED, save, then restart.
 -- "default" = inherit the existing controls from config.lua.
 -- {{"Key"}} = one button. false = disable this action's added shortcut.

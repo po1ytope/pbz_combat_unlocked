@@ -1,4 +1,4 @@
-local PREFIX = "[TwinQuadArsenal] "
+local PREFIX = "[pbz_combat_unlocked] "
 local function log(message) print(PREFIX .. tostring(message) .. "\n") end
 local function disable(message)
     pcall(function()
@@ -39,7 +39,7 @@ local state, queued, errors, tick, logged_errors = Core.new(), false, 0, 0, 0
 local input_generation
 local previous_status
 local previous_allowed
-log("v1.3.33 loaded.")
+log("v1.3.45 loaded.")
 -- Keep the async callback strongly rooted for the lifetime of the Lua mod.
 PhantomArsenalRuntime = {adapter = adapter}
 

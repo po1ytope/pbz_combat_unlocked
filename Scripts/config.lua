@@ -1,4 +1,4 @@
--- TwinQuadArsenal. Edit with the game closed.
+-- pbz_combat_unlocked. Edit with the game closed.
 -- Customize every mod action in keybinds.lua (controller lexicon included).
 -- Same Unreal button names for PS4/PS5, Xbox and Steam Input controllers.
 -- v1.3: the game's own switch keys cycle the eight slots in order. Which keys

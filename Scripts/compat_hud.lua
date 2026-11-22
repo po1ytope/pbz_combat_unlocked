@@ -243,13 +243,26 @@ local function clone(source, tree, classes, original, cell)
     return copy
 end
 
+-- v1.3.40: cache the resolved icon textures. The find-table lookup plus
+-- StaticFindObject/LoadAsset ran on every repaint; the same weapon icon is
+-- reused for the whole session, so cache it (validated on every use, because
+-- a texture loaded here can be garbage-collected once nothing pins it).
+local icon_cache = {}
 local function load_icon(backpack, id, main)
+    local key = id .. (main ~= false and "|main" or "|secondary")
+    local cached = icon_cache[key]
+    if cached then
+        if valid(cached) then return cached end
+        icon_cache[key] = nil
+    end
     local soft = backpack:GetWeaponIconFindTable(FName(id), main ~= false)
     local path = soft and soft:GetObjectID():GetAssetPathName():ToString()
     assert(path and path:sub(1,1) == "/", "Missing weapon icon path for " .. id)
     local texture = StaticFindObject(path)
     if not valid(texture) then texture = LoadAsset(path) end
-    return require_object(texture, "weapon texture for " .. id)
+    texture = require_object(texture, "weapon texture for " .. id)
+    icon_cache[key] = texture
+    return texture
 end
 
 local function shield_native(hud, classes, tree, parent)
@@ -524,7 +537,15 @@ local function make_surge(hud, classes, tree, canvas)
     hidden_slot:SetAutoSize(false)
     hidden_slot:SetSize(vector(FOOTER_WIDTH,FOOTER_HEIGHT))
     hidden:AddChildToOverlay(factory)
+    -- v1.3.34: factory only exists to own the reserve material instance; it was
+    -- still rendering the same kill-intent material a second time on top of the
+    -- real icon (the no-parameter pass looks like a faint translucent purple
+    -- blob). Keep it alive but out of the render tree.
+    factory:SetVisibility(COLLAPSED)
     local saved_image = overlay_slot(image)
+    saved_image.show = true
+    local ok_saved_opacity, saved_opacity = pcall(function() return image:GetRenderOpacity() end)
+    saved_image.opacity = (ok_saved_opacity and type(saved_opacity) == "number") and saved_opacity or 1
     originals[#originals+1] = saved_image
     attach_overlay(hidden,saved_image)
     -- The icon was previously invisible twice over: inherited native slot
@@ -539,8 +560,15 @@ local function make_surge(hud, classes, tree, canvas)
         img_slot:SetPadding({Left=0,Top=0,Right=0,Bottom=0})
     end
     local image_translation = image.RenderTransform.Translation
-    originals[#originals+1] = {widget=image,translation=vector(image_translation.X,image_translation.Y)}
+    originals[#originals+1] = {widget=image,translation=vector(image_translation.X,image_translation.Y),show=true}
     image:SetRenderTranslation(vector(0,0))
+    -- The native kill-intent icon can carry a render rotation / off-centre
+    -- pivot from its native HUD slot; centred Fill inside the footer must
+    -- render the icon upright and centred on the count axis.
+    pcall(function()
+        image:SetRenderTransformAngle(0)
+        image:SetRenderTransformPivot(vector(0.5,0.5))
+    end)
     image:SetVisibility(HIT_TEST_INVISIBLE)
 
     -- Collapse the native Q action widgets; originals keep visibility for
@@ -562,18 +590,21 @@ local function make_surge(hud, classes, tree, canvas)
 
     local function place(widget, x, y)
         local saved = overlay_slot(widget)
+        saved.show = true -- stolen HUD piece: must stay visible
         originals[#originals+1] = saved
         widget:RemoveFromParent()
         local slot = require_object(footer:AddChildToCanvas(widget),"Surge indicator")
         slot:SetPosition(vector(x,y))
         slot:SetAlignment(vector(0.5,0.5))
         slot:SetAutoSize(true)
+        return saved
     end
     -- Steal the dark-source vortex and its count into our own root canvas:
     -- exact canvas coordinates, no native-frame math. The footer clips to
     -- its own 120px rect, so these go into the HUD root canvas instead.
     local function place_canvas(widget, label, x, y)
         local saved = overlay_slot(widget)
+        saved.show = true -- stolen HUD piece: must stay visible
         originals[#originals+1] = saved
         widget:RemoveFromParent()
         local slot = require_object(canvas:AddChildToCanvas(widget),label)
@@ -584,9 +615,10 @@ local function make_surge(hud, classes, tree, canvas)
         -- update_surge re-pins it every tick.
         local ok, tr = pcall(function() return widget.RenderTransform.Translation end)
         if ok and tr then
-            originals[#originals+1] = {widget=widget,translation=vector(tr.X,tr.Y)}
+            originals[#originals+1] = {widget=widget,translation=vector(tr.X,tr.Y),show=true}
         end
         widget:SetRenderTranslation(vector(0,0))
+        return saved
     end
     -- The dark-source consumption VFX can be a separate Niagara/NS_UI widget in
     -- the same native overlay as the vortex. It used to stay at the native spot
@@ -651,7 +683,7 @@ local function make_surge(hud, classes, tree, canvas)
                                 local ok_tr, tr = pcall(function() return sibling.RenderTransform.Translation end)
                                 if ok_tr and tr then
                                     originals[#originals + 1] = {widget=sibling,
-                                        translation=vector(tr.X, tr.Y)}
+                                        translation=vector(tr.X, tr.Y),show=true}
                                 end
                                 pcall(function() sibling:SetRenderTranslation(vector(0, 0)) end)
                                 moved[#moved + 1] = nm
@@ -681,8 +713,46 @@ local function make_surge(hud, classes, tree, canvas)
             place(effect,FOOTER_WIDTH/2,FLAME_Y-baseline)
         end
     end
+    -- v1.3.34: the kill-intent count. The game writes the native TextBlock's
+    -- render transform every frame (translation drift plus a rotation on state
+    -- changes), which used to leave the digit rotated and detached from the
+    -- icon inside our footer. Re-pin it in update_surge, and mirror its live
+    -- text/font into a plain TextBlock we fully own so the glyphs always stay
+    -- upright and next to the icon.
     local translation = counter.RenderTransform.Translation
-    place(counter,COUNTER_X-translation.X,COUNTER_Y-translation.Y)
+    local counter_saved = place(counter,COUNTER_X-translation.X,COUNTER_Y-translation.Y)
+    hud.surge.counter = counter
+    if counter_saved then
+        counter_saved.show = true
+        local ok_counter_opacity, counter_opacity = pcall(function() return counter:GetRenderOpacity() end)
+        counter_saved.opacity = (ok_counter_opacity and type(counter_opacity) == "number") and counter_opacity or 1
+    end
+    pcall(function()
+        local mirror = create(classes,"TextBlock",tree)
+        local ok_text, text = pcall(function() return counter:GetText() end)
+        assert(ok_text and text, "kill-intent count text unreadable")
+        local ok_font_read, font = pcall(function() return counter.Font end)
+        if ok_font_read and font then
+            local ok_font = pcall(function() mirror:SetFont(font) end)
+            if not ok_font then
+                pcall(function()
+                    mirror:SetFont({FontObject=font.FontObject,Size=font.Size,
+                        TypefaceFontName=font.TypefaceFontName})
+                end)
+            end
+        end
+        mirror:SetText(text)
+        pcall(function() mirror:SetColorAndOpacity({SpecifiedColor=WHITE,ColorUseRule=0}) end)
+        local slot = require_object(footer:AddChildToCanvas(mirror),"Kill-intent count")
+        slot:SetPosition(vector(COUNTER_X,COUNTER_Y))
+        slot:SetAlignment(vector(0.5,0.5))
+        slot:SetAutoSize(true)
+        hud.surge.counter_label = mirror
+        -- Native counter is no longer displayed; the mirror carries its text.
+        if counter_saved then counter_saved.show = nil end
+        counter:SetVisibility(COLLAPSED)
+        counter:SetRenderOpacity(0)
+    end)
     local glyph = host.PureShaChiAction
     if valid(glyph) then
         -- CANNOT steal this into the footer: it is an InputActionWidget and
@@ -700,7 +770,7 @@ local function make_surge(hud, classes, tree, canvas)
     local bullet_num = host.BulletNum
     if valid(bullet_num) then
         local native = bullet_num.RenderTransform.Translation
-        originals[#originals+1] = {widget=bullet_num,translation=vector(native.X,native.Y)}
+        originals[#originals+1] = {widget=bullet_num,translation=vector(native.X,native.Y),show=true}
         hud.surge.bullet, hud.surge.shadow = bullet_num, host.spirtiShadow
     end
 end
@@ -796,6 +866,47 @@ local function update_surge(hud, adapter)
                     end
                 end
             end
+        end
+    end
+    -- v1.3.34: kill-intent count. The native counter is driven by the game's
+    -- own HUD animation, so it cannot be trusted with transform/visibility;
+    -- the mirrored TextBlock carries the live text at a fixed upright spot.
+    if valid(surge.counter) then
+        if valid(surge.counter_label) then
+            local ok_text, text = pcall(function() return surge.counter:GetText() end)
+            if ok_text and text then
+                pcall(function() surge.counter_label:SetText(text) end)
+            end
+            pcall(function()
+                surge.counter:SetVisibility(COLLAPSED)
+                surge.counter:SetRenderOpacity(0)
+            end)
+        else
+            -- Native fallback: keep the stolen TextBlock pinned right of the
+            -- icon and force its render angle upright every tick.
+            pcall(function() surge.counter:SetRenderTransformAngle(0) end)
+            local fx, fy, fw, fh, fs = measure(surge.footer)
+            local bx, by, bw, bh, bs = measure(surge.counter)
+            if fx and fs and fs > 0 and bx and bs and bs > 0
+                and bw and bw > 0 and bh and bh > 0 then
+                local dx = (fx + COUNTER_X*fs - (bx + bw/2)) / bs
+                local dy = (fy + COUNTER_Y*fs - (by + bh/2)) / bs
+                if math.abs(dx) > 0.5 or math.abs(dy) > 0.5 then
+                    local tr = surge.counter.RenderTransform.Translation
+                    surge.counter:SetRenderTranslation(vector(tr.X+dx,tr.Y+dy))
+                    surge.counter_moves = (surge.counter_moves or 0) + 1
+                    if surge.counter_moves <= 2 then
+                        adapter.log(string.format(
+                            "PureShachiNum re-pin #%d: t(%.1f,%.1f) dx=%.1f dy=%.1f",
+                            surge.counter_moves,tr.X,tr.Y,dx,dy))
+                    end
+                end
+            end
+        end
+        if not surge.counter_logged then
+            surge.counter_logged = true
+            adapter.log("Kill-intent count: "
+                ..(valid(surge.counter_label) and "upright mirror TextBlock" or "native TextBlock re-pinned"))
         end
     end
     if surge.moved_effects and not surge.effects_logged then
@@ -1060,7 +1171,32 @@ end
 -- primitives clone() uses. Repurposed Pure* surge parts are excluded. This
 -- runs periodically: opening the equipment screen can make the game rebuild
 -- its HUD widgets, resurrecting the native diamond after the first pass.
-local function hide_native_secondary(hud, log)
+-- v1.3.40: cache the widgets collapsed by the native-HUD sweep. A Phantom Edge
+-- switch then only re-applies visibility/opacity on the cached objects; the
+-- expensive full tree walk (plus FindAllOf("W_WeaponUI_C")) runs only when the
+-- cache is empty/stale or when the periodic caller asks for a deep refresh.
+local function apply_native_collapse(entry)
+    if not entry or not valid(entry.widget) then return false end
+    if entry.opacity then pcall(function() entry.widget:SetRenderOpacity(0) end) end
+    local okv, vis = pcall(function() return entry.widget:GetVisibility() end)
+    if not okv or vis ~= COLLAPSED then
+        pcall(function() entry.widget:SetVisibility(COLLAPSED) end)
+    end
+    return true
+end
+
+local function hide_native_secondary(hud, log, deep)
+    local cached = hud.collapsed_widgets
+    if cached and not deep then
+        local alive = #cached > 0
+        if alive then
+            for _, entry in ipairs(cached) do
+                if not apply_native_collapse(entry) then alive = false; break end
+            end
+        end
+        if alive then return end
+        hud.collapsed_widgets = nil
+    end
     local start = valid(hud.host.cd2) and hud.host.cd2 or nil
     if not valid(start) then
         for _, name in ipairs({"MainWeaponOverlay","weapon"}) do
@@ -1082,6 +1218,7 @@ local function hide_native_secondary(hud, log)
         root = parent
     end
     local hidden = {}
+    local collapsed_refs = {}
     -- Weapon-named widgets that are VISIBLE right now get recorded (not
     -- collapsed): when the LB wheel is on screen its widgets show up here and
     -- the next iteration can target them precisely.
@@ -1108,17 +1245,20 @@ local function hide_native_secondary(hud, log)
                 local okv, vis = pcall(function() return widget:GetVisibility() end)
                 if okv and vis ~= COLLAPSED then widget:SetVisibility(COLLAPSED) end
                 hidden[#hidden+1] = name
+                collapsed_refs[#collapsed_refs+1] = {widget=widget, opacity=true}
             elseif (name:find("ShaChi") or name:find("Shachi") or name:find("shachi")
                 or name:find("Shaqi") or name:find("shaqi"))
                 and not name:find("Pure") and not name:find("NS_UI")
                 and not name:find("Ability") then
                 widget:SetVisibility(COLLAPSED)
                 hidden[#hidden+1] = name
+                collapsed_refs[#collapsed_refs+1] = {widget=widget}
             elseif (name:find("SwitchWeapon") or name:find("WeaponSwitch")
                 or name:find("WeaponWheel") or name:find("SelectWeapon"))
                 and not name:find("NS_UI") and not name:find("Finish") then
                 widget:SetVisibility(COLLAPSED)
                 hidden[#hidden+1] = name
+                collapsed_refs[#collapsed_refs+1] = {widget=widget}
             elseif name:find("Weapon") and not name:find("NS_UI") then
                 -- Record visible weapon widgets so the LB wheel can be caught
                 -- the moment it pops (its widgets only exist while LB is held).
@@ -1154,6 +1294,7 @@ local function hide_native_secondary(hud, log)
     -- before is logged once. The first scan dumps the gameplay baseline; new
     -- names appearing while LB is held are the native switch wheel's real
     -- widget names (the wheel is created lazily on the first LB press).
+    hud.collapsed_widgets = collapsed_refs
     hud.known_widgets = hud.known_widgets or {}
     local signature = table.concat(hidden,",")
     if signature ~= (hud.last_collapse_signature or "@") then
@@ -1225,9 +1366,11 @@ local function update_secondary_hud(hud, adapter, now)
                 -- v1.3.21: mimic the native switch effect: the whole diamond
                 -- card flashes white and settles (border + interior are the
                 -- cloned native frame images).
-                local scale = hot and (1.12 + 0.32 * (1 - progress))
-                    or (selected and 1.12 or 0.95)
-                cell.widget:SetRenderScale(vector(scale, scale))
+                -- v1.3.42: user video feedback - the target diamond visibly
+                -- GREW after every Phantom Edge switch (1.44x flash then 1.12x
+                -- selected), which read as the switch hitching. Keep the white
+                -- flash / opacity settle, but never animate the scale.
+                cell.widget:SetRenderScale(vector(1, 1))
                 local opacity = (selected or hot) and 1 or 0.42
                 if hot then opacity = 1 - 0.45 * progress end
                 for _, frame in ipairs(cell.frames) do
@@ -1374,9 +1517,14 @@ function M.attach(adapter)
             if hud.sec_cells then
                 if now >= (hud.next_collapse or 0) then
                     hud.next_collapse = now + 1.5
+                    -- Deep refresh every third tick (~4.5s) so a HUD rebuild
+                    -- after the equipment screen is still picked up; the other
+                    -- ticks only re-apply the cached widget references.
+                    hud.collapse_ticks = (hud.collapse_ticks or 0) + 1
+                    local deep = (hud.collapse_ticks % 3) == 0
                     pcall(hide_native_secondary,hud,function(message)
                         self.log(message)
-                    end)
+                    end, deep)
                 end
                 local synced, error_message = pcall(update_secondary_hud,hud,self,now)
                 if not synced then
@@ -1452,10 +1600,21 @@ function M.attach(adapter)
                 for i = 1, 4 do
                     if self.secondary_slots and self.secondary_slots[i] == requested then
                         hud.sec_flash = {id=requested, from=now, stop_at=now+0.32}
-                        -- Hide stray native switch VFX immediately (not 1.5s later).
+                        -- Hide stray native switch VFX immediately (not 1.5s
+                        -- later). The widget list is cached, so this is a few
+                        -- SetVisibility calls instead of a HUD tree walk.
                         if hud.last_hide_id ~= requested then
                             hud.last_hide_id = requested
+                            local ok_clock, started = pcall(function() return os.clock() end)
                             pcall(hide_native_secondary, hud, function(message) self.log(message) end)
+                            if ok_clock and type(started) == "number" then
+                                local ok_end, ended = pcall(function() return os.clock() end)
+                                local cost = ok_end and type(ended) == "number"
+                                    and (ended - started) * 1000 or 0
+                                if cost > 8 then
+                                    self.log(string.format("Phantom Edge switch HUD: %.1f ms", cost))
+                                end
+                            end
                         end
                         break
                     end
@@ -1466,8 +1625,15 @@ function M.attach(adapter)
                 hud.log_secondary_fallback = nil
                 self.log("Phantom Edge effect widgets missing: using main switch effect on the target diamond")
             end
+            -- v1.3.34: widgets we deliberately display (stolen kill-intent
+            -- icon/count, dark-source vortex/count and the consumption VFX)
+            -- must keep their native render opacity. Forcing every original to
+            -- 0 here made the kill-intent icon render half transparent (the
+            -- native HUD animation kept restoring it between ticks).
             for _, original in ipairs(hud.originals) do
-                if original.widget:GetRenderOpacity() ~= 0 then original.widget:SetRenderOpacity(0) end
+                if not original.show and original.widget:GetRenderOpacity() ~= 0 then
+                    original.widget:SetRenderOpacity(0)
+                end
             end
             if hud.box:GetVisibility() ~= HIT_TEST_INVISIBLE then
                 hud.box:SetVisibility(HIT_TEST_INVISIBLE)

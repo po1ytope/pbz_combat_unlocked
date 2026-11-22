@@ -325,6 +325,8 @@ local function make_layout(layout, adapter, host)
         local image = StaticConstructObject(object("/Script/UMG.Image"),tree)
         image:SetVisibility(3)
         local stack = StaticConstructObject(object("/Script/UMG.Overlay"),tree)
+        layout.shachi_stacks = layout.shachi_stacks or {}
+        layout.shachi_stacks[index] = stack
         stack:AddChildToOverlay(button)
         -- Opaque backdrop (cast slots only): the card art has transparent
         -- margins and the clone's unreachable internal icon would show
@@ -368,6 +370,8 @@ local function make_layout(layout, adapter, host)
         local slot = canvas:AddChildToCanvas(box)
         slot:SetPosition({X=x,Y=y})
         slot:SetSize({X=width,Y=width})
+        layout.shachi_boxes = layout.shachi_boxes or {}
+        layout.shachi_boxes[index] = box
         layout.shachi_images[index] = image
     end
     for index, name in ipairs({"TopMedicine","BottomMedicine"}) do
@@ -409,63 +413,328 @@ end
 -- InitMainWeapon resolves main-weapon icons only; ShaChi icons live in a
 -- separate find table (same call the HUD uses). Paint the button's Image
 -- widget directly after the init.
-local shachi_card_cache = {}
-local shachi_card_folders = {}
+--
+-- v1.3.40 card-art pipeline:
+--   * The HUD find table gives the HUD icon path; real card art is a sibling
+--     texture named T_Icon_ShaqiWeapon_<art> / T_ShaqiWeapon_<art>.
+--   * It is resolved with plain LoadAsset against a short, curated folder
+--     list, cached, and preloaded once per session before the menu opens.
+--     No periodic FindAllOf("Texture2D") scans (the v1.3.37/38 lag source).
+--   * A single inventory scan (max 3 per session, 4s apart) only runs when a
+--     slot still shows the 45-degree HUD icon after the open animation; it
+--     learns the real name/folder from the objects the native menu loaded.
+local shachi_card_cache = {}     -- id -> card-art Texture2D
+local shachi_card_folders = {}   -- folders where card art really loaded
+local shachi_card_names = {}     -- id -> card-art texture name (diagnostics)
+local shachi_art_cache = {}      -- id -> HUD art suffix
+local shachi_hud_paths = {}      -- id -> HUD icon asset path
+local shachi_prewarm_at = {}     -- id -> next allowed preload attempt
+local shachi_prewarm_attempts = {}
+local shachi_prewarm_log = {}
+local shachi_prewarm_ok = {}
+local shachi_prewarm_idle = 0
+local shachi_card_retry_at = {}  -- id -> throttle for LoadAsset attempts
+local shachi_icon_cache = {}     -- id -> HUD-icon Texture2D
+local shachi_helpers_probed = false
+local shachi_scan_count, shachi_scan_logged = 0, false
+local shachi_native_cache = {}   -- id -> native render-white-hud Texture2D, or false
+local shachi_native_kind = {}    -- id -> source label for the fallback above
+local shachi_icon_paths = {}     -- id -> resolved card-art asset path (nil / false / string)
+local shachi_icon_kinds = {}     -- id -> label for the path above
+local shachi_path_probe_done = {} -- id -> true once the (cheap) path probe ran
+local shachi_slow_log = {}       -- id -> true once a slow resolve was logged
+local shachi_settle_logged = false
 
+-- LoadAsset returns (UObject, was_found, did_load) and, on failure, the first
+-- value is an invalid-but-truthy UObject; it also throws when the asset
+-- registry is not ready yet. pcall + IsValid are therefore both required.
 local function try_load_texture(pkg)
     local texture = StaticFindObject(pkg)
-    if not valid(texture) then texture = LoadAsset(pkg) end
-    return valid(texture) and texture or nil
+    if valid(texture) then return texture end
+    local ok, object = pcall(LoadAsset, pkg)
+    if ok and valid(object) then return object end
+    return nil
 end
 
--- The HUD find table yields the held-weapon render (Icon_Hud_ShaqiWeapon_X).
--- The equipment card art ships as a sibling texture named
--- T_Icon_ShaqiWeapon_<art> (art suffix differs from the weapon id, e.g.
--- LionHead -> LieYanShiTou), so derive it from the HUD path. Textures may
--- not be loaded yet, so never cache misses: retry on every equipment open
--- and remember folders where card art was found to load the rest directly.
+-- Only real UTexture2D assets may reach SetBrushFromTexture; material/atlas
+-- proxies render as a blank white square (v1.3.34 regression).
+local function is_texture(texture)
+    if not valid(texture) then return false end
+    local ok, result = pcall(function() return texture:IsA("/Script/Engine.Texture2D") end)
+    return ok and result and true or false
+end
+
+local function texture_name(texture)
+    local ok, name = pcall(function() return texture:GetFName():ToString() end)
+    return ok and type(name) == "string" and name or nil
+end
+
+-- This build does not expose GetPathName reliably: in v1.3.38 the
+-- "ShaChi card folder" line never appeared because the call raised and the
+-- enclosing pcall swallowed it. Try the accessors that are bound and only
+-- report what actually worked.
+local function texture_path(texture)
+    if not valid(texture) then return nil end
+    local path
+    pcall(function() path = texture:GetPathName() end)
+    if type(path) ~= "string" then pcall(function() path = texture:GetFullName() end) end
+    if type(path) ~= "string" then
+        local outer, name
+        pcall(function() outer = texture:GetOuter():GetFullName() end)
+        pcall(function() name = texture:GetFName():ToString() end)
+        if type(outer) == "string" and type(name) == "string" then path = outer .. "." .. name end
+    end
+    if type(path) ~= "string" then return nil end
+    -- GetFullName prefixes the class name ("Texture2D /Game/.../Name.Name"), so
+    -- extract the asset path before deriving the folder.
+    local asset = path:match("(/Game/[^%s]+)") or path
+    return path, asset:match("^(.*/)")
+end
+
+-- Clean /Game/... asset path of an object (GetFullName carries a class prefix).
+local function object_asset_path(texture)
+    local path = texture_path(texture)
+    if type(path) ~= "string" then return nil end
+    return path:match("(/Game/[^%s]+)")
+end
+
+local function remember_card_folder(adapter, texture)
+    local path, folder = texture_path(texture)
+    local name = texture_name(texture) or "?"
+    if not folder then
+        adapter.log("ShaChi card folder: unknown for " .. name)
+        return
+    end
+    for _, known in ipairs(shachi_card_folders) do
+        if known == folder then return end
+    end
+    shachi_card_folders[#shachi_card_folders+1] = folder
+    adapter.log("ShaChi card folder: " .. folder .. " (" .. name .. ")")
+end
+
+-- HUD icon path for one Phantom Edge weapon (the proven-working HUD source).
+local function shachi_hud_path(adapter, id)
+    local ok, soft = pcall(function()
+        return adapter.backpack:GetWeaponIconFindTable(FName(id), false)
+    end)
+    if not ok or not soft then return nil end
+    local path
+    pcall(function() path = soft:GetObjectID():GetAssetPathName():ToString() end)
+    if type(path) ~= "string" or path:sub(1,1) ~= "/" then
+        pcall(function() path = soft:GetPathName() end)
+    end
+    if type(path) == "string" and path:sub(1,1) == "/" then return path end
+    return nil
+end
+
+local CARD_PREFIXES = {"T_Icon_ShaqiWeapon_", "T_ShaqiWeapon_"}
+
+local function card_name_candidates(art)
+    local names = {}
+    for _, prefix in ipairs(CARD_PREFIXES) do names[#names+1] = prefix .. art end
+    return names
+end
+
+-- Soft object pointer -> asset path string (safe: TSoftObjectPtr has no IsValid
+-- on this build, and GetPathName is not registered at all).
+local function soft_path(soft)
+    if not soft then return nil end
+    local path
+    pcall(function() path = soft:GetObjectID():GetAssetPathName():ToString() end)
+    if type(path) ~= "string" or path:sub(1,1) ~= "/" then
+        pcall(function() path = soft:GetPathName() end)
+    end
+    if type(path) == "string" and path:sub(1,1) == "/" then return path end
+    return nil
+end
+
+-- v1.3.41: resolve the EXACT texture the native cards use instead of guessing
+-- asset paths. The helper probe found the native getters:
+--   GetWeaponRenderIconFindTable / GetWeaponWhiteIconFindTable /
+--   GetWeaponIconFindTable (soft pointer) and GetWeaponRenderIcon (object).
+-- The first ones are asked with bMainWeapon=false for a Phantom Edge id.
+local NATIVE_ICON_GETTERS = {
+    {name = "GetWeaponRenderIconFindTable", kind = "render"},
+    {name = "GetWeaponWhiteIconFindTable", kind = "white"},
+    {name = "GetWeaponIconFindTable", kind = "hud"},
+}
+local function describe_icon_value(value)
+    if value == nil then return "nil" end
+    local path = soft_path(value)
+    if path then return "soft:" .. path end
+    local ok_valid, is_valid = pcall(function() return value:IsValid() end)
+    if ok_valid and is_valid then
+        local name = texture_name(value) or "?"
+        local ok_class, cls = pcall(function() return value:GetClass():GetFName():ToString() end)
+        return "obj:" .. tostring(ok_class and cls or "?") .. ":" .. name
+    end
+    return "value:" .. tostring(value)
+end
+
+-- v1.3.42: call the native getters with LITERAL method syntax (dynamic
+-- adapter.backpack[name](...) did not resolve them at all on the 2026-11-22
+-- run) and log every raw return once per weapon so the log tells us exactly
+-- which getter carries the card art. GetWeaponIconFindTable is included for
+-- diagnostics only - it is the 45-degree HUD icon family.
+local function shachi_native_card_texture(adapter, id)
+    -- v1.3.44: the cached UObject pointer can be garbage-collected and its
+    -- memory reused by a DIFFERENT texture - the 2026-11-22 log showed a slot
+    -- displaying another weapon's icon (KuYeSiZhuChuan -> YouLongTou icon).
+    -- Cache the asset PATH instead and re-resolve it on every use.
+    local known = shachi_icon_paths[id]
+    if known == false then return nil end
+    if type(known) == "string" then
+        local texture = try_load_texture(known)
+        if is_texture(texture) then return texture, shachi_icon_kinds[id] end
+        shachi_icon_paths[id] = nil
+    end
+    local probes = {}
+    local candidates = {}
+    local function short_error(err)
+        local text = tostring(err)
+        local first = text:match("^[^\n]*") or text
+        if #first > 180 then first = first:sub(1, 180) .. "..." end
+        return first
+    end
+    local function probe(label, fn)
+        local ok, value = pcall(fn)
+        probes[#probes+1] = label .. "=" .. (ok and describe_icon_value(value)
+            or ("ERR:" .. short_error(value)))
+        if ok and value then candidates[#candidates+1] = {label = label, value = value} end
+    end
+    -- v1.3.43: whiteF returns /Game/.../Hud/Art/Temp_Render/T_Icon_ShaqiWeapon_<art>,
+    -- the full-bleed card art family (what the native cards/picker show).
+    -- renderF/renderT return Temp_Render/T_ShaqiWeapon_<art>, a 3D render
+    -- thumbnail with big transparent margins -> looks small in the card.
+    probe("whiteF", function() return adapter.backpack:GetWeaponWhiteIconFindTable(FName(id), false) end)
+    probe("renderF", function() return adapter.backpack:GetWeaponRenderIconFindTable(FName(id), false) end)
+    probe("whiteT", function() return adapter.backpack:GetWeaponWhiteIconFindTable(FName(id), true) end)
+    probe("renderT", function() return adapter.backpack:GetWeaponRenderIconFindTable(FName(id), true) end)
+    probe("renderObj", function() return adapter.backpack:GetWeaponRenderIcon(FName(id), false) end)
+    probe("iconObj", function() return adapter.backpack:GetWeaponIcon(FName(id), false) end)
+    probe("iconF", function() return adapter.backpack:GetWeaponIconFindTable(FName(id), false) end)
+    for _, candidate in ipairs(candidates) do
+        if candidate.label ~= "iconF" then
+            local value = candidate.value
+            local texture
+            local path = soft_path(value)
+            if path then texture = try_load_texture(path) end
+            if not is_texture(texture) then
+                local ok_valid, is_valid = pcall(function() return value:IsValid() end)
+                if ok_valid and is_valid and is_texture(value) then texture = value end
+            end
+            if is_texture(texture) then
+                local asset = path or object_asset_path(texture)
+                if asset then
+                    shachi_icon_paths[id] = asset
+                    shachi_icon_kinds[id] = candidate.label
+                else
+                    shachi_native_cache[id] = texture
+                    shachi_native_kind[id] = candidate.label
+                end
+                adapter.log("ShaChi native icons " .. id .. ": " .. table.concat(probes, " ; "))
+                adapter.log("ShaChi card icon for " .. id .. ": "
+                    .. tostring(texture_name(texture) or "?") .. " (" .. candidate.label .. ")")
+                return texture, candidate.label
+            end
+        end
+    end
+    shachi_icon_paths[id] = false
+    adapter.log("ShaChi native icons " .. id .. ": " .. table.concat(probes, " ; "))
+    return nil
+end
+-- Path-based fallback for the card art. The HUD find table gives the HUD art
+-- suffix, so try the two card-art names next to the HUD icon. On the
+-- 2026-11-22 build these assets never resolved by path (the real texture comes
+-- from the native render-icon getters above), so this now runs at most ONCE
+-- per id per session and costs two LoadAsset attempts - never on menu opens.
 local function shachi_card_texture(adapter, id, hud_path)
-    -- The cache outlives the equipment menu, but a texture we loaded
-    -- ourselves (LoadAsset) is referenced by nothing else once the menu
-    -- buttons are destroyed, so the engine GC may collect it. A stale entry
-    -- must never reach SetBrushFromTexture: the brush renders blank (icon
-    -- disappears) or the render thread hard-crashes ~0.25s after install
-    -- (dump 10:57). Re-validate on every hit and drop dead entries.
     local cached = shachi_card_cache[id]
     if cached then
         if valid(cached) then return cached end
         shachi_card_cache[id] = nil
     end
     local art = hud_path and hud_path:match("Icon_Hud_ShaqiWeapon_([%w_]+)")
+    if art then shachi_art_cache[id] = art end
+    art = art or shachi_art_cache[id]
     if not art then return nil end
-    local wanted = { "T_Icon_ShaqiWeapon_" .. art, "T_ShaqiWeapon_" .. art }
-    local all = nil
-    for _, name in ipairs(wanted) do
-        for _, folder in ipairs(shachi_card_folders) do
-            local texture = try_load_texture(folder .. name .. "." .. name)
-            if texture then
-                shachi_card_cache[id] = texture
-                adapter.log("ShaChi card icon for " .. id .. ": " .. name)
-                return texture
-            end
-        end
-        if all == nil then all = FindAllOf("Texture2D") or {} end
-        for _, texture in ipairs(all) do
-            local ok_name, texname = pcall(function() return texture:GetFName():ToString() end)
-            if ok_name and texname == name then
-                shachi_card_cache[id] = texture
-                pcall(function()
-                    local folder = texture:GetPathName():match("^(.*/)")
-                    if folder then shachi_card_folders[#shachi_card_folders+1] = folder end
-                end)
-                adapter.log("ShaChi card icon for " .. id .. ": " .. name)
-                return texture
-            end
+    if shachi_path_probe_done[id] then return nil end
+    shachi_path_probe_done[id] = true
+    local folder = hud_path and hud_path:match("^(.*/)")
+    if not folder then return nil end
+    for _, name in ipairs(card_name_candidates(art)) do
+        local texture = try_load_texture(folder .. name .. "." .. name)
+        if is_texture(texture) then
+            shachi_card_cache[id] = texture
+            shachi_card_names[id] = name
+            shachi_icon_paths[id] = folder .. name .. "." .. name
+            shachi_icon_kinds[id] = "path"
+            remember_card_folder(adapter, texture)
+            adapter.log("ShaChi card icon for " .. id .. ": " .. name)
+            return texture
         end
     end
     return nil
 end
-
+-- v1.3.41: resolve card art before the menu opens (called from the poll loop
+-- via update_equipment). Native render-icon getters are tried first (exact
+-- texture the native cards use), then the one-shot path probe. At most three
+-- attempts per id per session, one weapon per tick, so menu opens never pay
+-- for texture resolution.
+local function prewarm_shachi_cards(adapter, only_id, now)
+    if not valid(adapter.backpack) then return end
+    local ids = {}
+    if only_id then
+        ids[1] = only_id
+    elseif shachi_prewarm_idle < 3 then
+        local ok, owned = pcall(function() return adapter:owned(false) end)
+        if ok and type(owned) == "table" then ids = owned end
+    else
+        return
+    end
+    local attempted = false
+    for _, id in ipairs(ids) do
+        if type(id) == "string" and id ~= "" and id ~= "None" then
+            local attempts = shachi_prewarm_attempts[id] or 0
+            if attempts < 3 then
+                local wait = shachi_prewarm_at[id] or 0
+                if type(now) ~= "number" or now >= wait then
+                    attempted = true
+                    shachi_prewarm_attempts[id] = attempts + 1
+                    shachi_prewarm_at[id] = (type(now) == "number" and now or 0) + 6.0
+                    local hud_path = shachi_hud_paths[id]
+                    if not hud_path then
+                        local ok_path, value = pcall(shachi_hud_path, adapter, id)
+                        hud_path = (ok_path and value) or nil
+                        if hud_path then shachi_hud_paths[id] = hud_path end
+                    end
+                    local texture, kind = shachi_native_card_texture(adapter, id)
+                    if not texture then
+                        texture = shachi_card_texture(adapter, id, hud_path)
+                        kind = texture and "card" or nil
+                    end
+                    if not shachi_prewarm_log[id] then
+                        shachi_prewarm_log[id] = true
+                        shachi_prewarm_ok[id] = texture and true or false
+                        adapter.log("ShaChi prewarm " .. id .. ": card="
+                            .. tostring(texture and (texture_name(texture) or "?") or "pending")
+                            .. " kind=" .. tostring(kind)
+                            .. " hud=" .. tostring(hud_path))
+                    end
+                    -- Spread the (one-time) package probing over frames.
+                    if not only_id then break end
+                end
+            end
+        end
+    end
+    if only_id then
+        shachi_prewarm_idle = 0
+    elseif attempted then
+        shachi_prewarm_idle = 0
+    elseif #ids > 0 then
+        shachi_prewarm_idle = shachi_prewarm_idle + 1
+    end
+end
 -- Walk the button's own widget tree (WidgetTree.RootWidget + GetChildAt,
 -- both proven working in compat_hud) and return its icon Image. Painting the
 -- card art on the internal image keeps native layering: the level badge
@@ -506,19 +775,124 @@ local function find_inner_icon(button)
     return walk(root) or fallback
 end
 
-local function set_shachi_icon(adapter, id, image)
-    local soft = adapter.backpack:GetWeaponIconFindTable(FName(id), false)
-    local path = soft and soft:GetObjectID():GetAssetPathName():ToString()
-    local texture = path and path:sub(1,1) == "/" and shachi_card_texture(adapter,id,path) or nil
-    if not texture then
-        if not path or path:sub(1,1) ~= "/" then return false end
-        texture = try_load_texture(path)
-        if not texture then return false end
+-- Resolve (and cache) the HUD icon texture for one Phantom Edge weapon.
+-- Never cache misses: the texture may not be loaded yet on early menu opens.
+-- Resolve (and cache) the HUD icon texture for one Phantom Edge weapon.
+-- Never cache misses: the texture may not be loaded yet on early menu opens.
+local function shachi_hud_texture(adapter, id)
+    local cached = shachi_icon_cache[id]
+    if cached then
+        if valid(cached) then return cached end
+        shachi_icon_cache[id] = nil
     end
-    image:SetBrushFromTexture(texture,true)
-    return true
+    local path = shachi_hud_paths[id]
+    if not path then path = shachi_hud_path(adapter, id) end
+    if not path then return nil end
+    shachi_hud_paths[id] = path
+    local texture = try_load_texture(path)
+    if not is_texture(texture) then return nil end
+    shachi_icon_cache[id] = texture
+    return texture
 end
 
+local function brush_texture(image)
+    local ok_brush, brush = pcall(function() return image.Brush end)
+    local resource = ok_brush and brush and brush.ResourceObject or nil
+    if valid(resource) then return resource end
+    return nil
+end
+
+-- One-time probe of the backpack class for a native card-art getter. Static
+-- UFunction enumeration is safe (the v1.3.27/28 crashes came from deep ForEach
+-- over loaded structs); every callback is still pcall-wrapped.
+local function probe_backpack_helpers(adapter)
+    if shachi_helpers_probed then return end
+    shachi_helpers_probed = true
+    pcall(function()
+        local names, seen = {}, {}
+        adapter.backpack:GetClass():ForEachFunction(function(fn)
+            pcall(function()
+                local name = fn:GetFName():ToString()
+                if type(name) ~= "string" or seen[name] then return end
+                local lower = string.lower(name)
+                if lower:find("shaqi", 1, true) or lower:find("shachi", 1, true)
+                    or lower:find("icon", 1, true) or lower:find("card", 1, true)
+                    or lower:find("tabledata", 1, true) then
+                    seen[name] = true
+                    names[#names+1] = name
+                end
+            end)
+        end)
+        table.sort(names)
+        for index = 1, math.min(#names, 60) do
+            adapter.log("ShaChi helper: " .. names[index])
+        end
+    end)
+end
+
+local function set_shachi_icon(adapter, id, image)
+    if not valid(image) then return false, nil end
+    local started
+    pcall(function() started = os.clock() end)
+    local hud_path = shachi_hud_paths[id]
+    if not hud_path then
+        local ok_path, value = pcall(shachi_hud_path, adapter, id)
+        hud_path = (ok_path and value) or nil
+        if hud_path then shachi_hud_paths[id] = hud_path end
+    end
+    adapter.shachi_paths = adapter.shachi_paths or {}
+    if not adapter.shachi_paths[id] then
+        adapter.shachi_paths[id] = true
+        adapter.log("ShaChi find tables " .. id .. ": hud=" .. tostring(hud_path))
+        probe_backpack_helpers(adapter)
+    end
+    local texture, kind
+    -- 1) re-load the resolved card art from its PATH (never trust a cached
+    -- UObject pointer: after GC the address can belong to another texture)
+    local icon_path = shachi_icon_paths[id]
+    if type(icon_path) == "string" then
+        local candidate = try_load_texture(icon_path)
+        if is_texture(candidate) then texture, kind = candidate, shachi_icon_kinds[id] end
+    end
+    -- 2) native getters (whiteF -> T_Icon_* card art, renderF -> T_* render)
+    if not texture then
+        texture, kind = shachi_native_card_texture(adapter, id)
+    end
+    -- 3) harvested texture fallback (short-lived; validated before use)
+    if not texture then
+        local harvested = shachi_native_cache[id]
+        if valid(harvested) then texture, kind = harvested, shachi_native_kind[id] end
+    end
+    -- 4) card art resolved by the one-shot path probe / inventory scan
+    if not texture then
+        texture = shachi_card_texture(adapter, id, hud_path)
+        if texture then kind = "card" end
+    end
+    -- 3) HUD icon: 45-degree HUD art, only a temporary stand-in
+    if not texture and hud_path then
+        local candidate = shachi_hud_texture(adapter, id)
+        if is_texture(candidate) then texture, kind = candidate, "hud" end
+    end
+    if not texture then return false, nil end
+    adapter.shachi_texture_sources = adapter.shachi_texture_sources or {}
+    if not adapter.shachi_texture_sources[id] then
+        adapter.shachi_texture_sources[id] = true
+        adapter.log("ShaChi icon texture " .. id .. ": " .. tostring(texture_name(texture))
+            .. " (" .. tostring(kind) .. ")")
+    end
+    if not same(brush_texture(image), texture) then
+        pcall(function() image:SetBrushFromTexture(texture, true) end)
+    end
+    if started and not shachi_slow_log[id] then
+        local ok_end, ended = pcall(function() return os.clock() end)
+        if ok_end and type(ended) == "number" and (ended - started) * 1000 > 25 then
+            shachi_slow_log[id] = true
+            adapter.log(string.format("ShaChi slot icon slow: %s %.1f ms (%s)",
+                tostring(id), (ended - started) * 1000, tostring(kind)))
+        end
+    end
+    return true, kind
+end
 -- Cast badges: the game offers no cast API for ShaChi weapons, so the cast
 -- list is manual (config.CastSecondaryWeapons). The button tree contains a
 -- jhsy/Upgrade/ZhuHun group (cast ornament) and W_ItemLevelIconWidget (level
@@ -606,6 +980,72 @@ local function tint_cast_badge(adapter,button,id)
         .. " zhuhun=" .. tostring(stats.zhuhun) .. " tinted=" .. stats.tinted)
 end
 
+-- Re-assert identity render transforms on the widgets WE own (never on native
+-- ones). The card Image is new, but the native screen animates the panel it
+-- is nested in while the menu opens, and a stale rotation can be left on our
+-- Image/stack. Returns true when a non-zero angle was found and repaired, so
+-- the caller can log it once.
+local function widget_angle(widget)
+    local ok, value = pcall(function() return widget.RenderTransform.Angle end)
+    if ok and type(value) == "number" then return value end
+    ok, value = pcall(function() return widget:GetRenderTransformAngle() end)
+    if ok and type(value) == "number" then return value end
+    return 0
+end
+
+local function inherited_angle(widget, limit)
+    local total, current, depth = 0, widget, 0
+    while valid(current) and depth < limit do
+        local ok, parent = pcall(function() return current:GetParent() end)
+        if not ok or not valid(parent) then break end
+        current = parent
+        total = total + widget_angle(current)
+        depth = depth + 1
+    end
+    return total
+end
+
+-- v1.3.36: the equipment panel entrance animation rotates native ancestors, so
+-- the card art used to appear rotated while/after the menu opened. Our overlay
+-- is not a child of the animated card, but it is nested in the panel, so we
+-- counter-rotate by the inherited parent angle to keep the art upright.
+local function reassert_icon_transform(layout, index)
+    local image = layout.shachi_images and layout.shachi_images[index]
+    if not valid(image) then return false end
+    local stack = layout.shachi_stacks and layout.shachi_stacks[index]
+    if valid(stack) then pcall(function() stack:SetRenderTransformAngle(0) end) end
+    local inherited = inherited_angle(image, 8)
+    local wanted = -inherited
+    local angle = widget_angle(image)
+    local repaired = math.abs(angle - wanted) > 0.01
+    pcall(function()
+        image:SetRenderTransformPivot({X=0.5, Y=0.5})
+        image:SetRenderTransformAngle(wanted)
+    end)
+    return repaired
+end
+
+-- One-shot diagnostic (direct property reads only, no widget-tree walking):
+-- log the angle of our overlay and of the native containers it is nested in.
+-- If a rotation is inherited this line shows it; if all are zero the overlay
+-- path itself is clean.
+local function log_icon_chain(layout, adapter, index)
+    local image = layout.shachi_images and layout.shachi_images[index]
+    if not valid(image) then return end
+    local parts = {}
+    local function angle(label, widget)
+        if not valid(widget) then parts[#parts+1] = label .. "=invalid"; return end
+        local ok, value = pcall(function() return widget.RenderTransform.Angle end)
+        parts[#parts+1] = label .. "="
+            .. (ok and type(value) == "number" and string.format("%.1f", value) or "?")
+    end
+    angle("image", image)
+    angle("stack", layout.shachi_stacks and layout.shachi_stacks[index])
+    angle("box", layout.shachi_boxes and layout.shachi_boxes[index])
+    angle("frame", layout.frame)
+    adapter.log("ShaChi card transform slot " .. index .. ": " .. table.concat(parts, " "))
+end
+
 local function paint_secondary_slot(layout, adapter, index)
     local button = layout.shachi_buttons and layout.shachi_buttons[index]
     if not valid(button) then return false end
@@ -615,17 +1055,18 @@ local function paint_secondary_slot(layout, adapter, index)
     layout.shachi_last = layout.shachi_last or {}
     layout.shachi_last[index] = id
     local inner = layout.shachi_inner[index]
-    if not valid(inner) then
+    -- Once the inner icon is known to be unreachable, do not walk the widget
+    -- tree again on every repaint (that walk is both slow and crash-prone).
+    if not valid(inner)
+        and not (layout.shachi_inner_missed and layout.shachi_inner_missed[index]) then
         local ok_find, found = pcall(find_inner_icon,button)
         inner = ok_find and found or nil
         if valid(inner) then
             layout.shachi_inner[index] = inner
         else
             layout.shachi_inner_missed = layout.shachi_inner_missed or {}
-            if not layout.shachi_inner_missed[index] then
-                layout.shachi_inner_missed[index] = true
-                adapter.log("ShaChi inner icon not found for slot " .. index .. ", using overlay")
-            end
+            layout.shachi_inner_missed[index] = true
+            adapter.log("ShaChi inner icon not found for slot " .. index .. ", using overlay")
         end
     end
     local external = layout.shachi_images[index]
@@ -647,12 +1088,21 @@ local function paint_secondary_slot(layout, adapter, index)
             pcall(function()
                 external:SetVisibility(HIT_TEST_INVISIBLE)
                 external:SetRenderOpacity(1)
-                external:SetRenderTransformPivot({X=0.5, Y=0.5})
-                external:SetRenderTransformAngle(0)
-                external:SetRenderTransform({Translation={X=0, Y=0}, Scale={X=1, Y=1}, Shear={X=0, Y=0}, Angle=0})
             end)
-            ok_set = pcall(set_shachi_icon, adapter, id, external)
-            if ok_set then painted_via = "overlay" end
+            pcall(reassert_icon_transform, layout, index)
+            local ok_call, painted, kind = pcall(set_shachi_icon, adapter, id, external)
+            ok_set = ok_call and painted
+            if ok_set then
+                painted_via = "overlay"
+                layout.shachi_source = layout.shachi_source or {}
+                layout.shachi_source[index] = kind or "hud"
+                if (kind or "hud") ~= "card" then
+                    layout.shachi_retry_at = layout.shachi_retry_at or {}
+                    layout.shachi_retry_at[index] = (layout.shachi_retry_at[index] or 0)
+                    layout.shachi_retry_count = layout.shachi_retry_count or {}
+                    layout.shachi_retry_count[index] = 0
+                end
+            end
         end
         if not ok_set and valid(inner) then
             -- Last resort: the old inner-icon path.
@@ -669,6 +1119,10 @@ local function paint_secondary_slot(layout, adapter, index)
             local used = painted_via or "FAILED"
             layout.shachi_paint_log[paint_key] = used
             adapter.log("ShaChi card slot " .. index .. " = " .. id .. " painted via " .. used)
+        end
+        if not layout.shachi_transform_logged then
+            layout.shachi_transform_logged = true
+            pcall(log_icon_chain, layout, adapter, index)
         end
         if ok_set then
             layout.shachi_icon_done[id] = true
@@ -760,6 +1214,189 @@ local function paint_secondary_slot(layout, adapter, index)
     return true
 end
 
+-- v1.3.40: last-resort inventory pass. The native menu loads some card-art
+-- textures lazily and under per-weapon names (T_Icon_... / T_...), so only the
+-- loaded objects can tell us the real name. One FindAllOf pass after the open
+-- animation, at most three per session and at least 4s apart, only while a
+-- slot still shows the HUD icon. The result is cached and repainted.
+local function scan_card_inventory(adapter, layout, force)
+    if not layout or shachi_scan_count >= 3 then return end
+    local ok_time, now = pcall(function() return adapter:input_time() end)
+    now = (ok_time and type(now) == "number") and now or 0
+    if not force and layout.shachi_scan_at and now < layout.shachi_scan_at then return end
+    local missing = {}
+    for index = 1, 4 do
+        local id = layout.shachi_last and layout.shachi_last[index]
+        local source = layout.shachi_source and layout.shachi_source[index]
+        -- anything but the 45-degree HUD icon (or "not painted yet") counts
+        if id and id ~= "None" and (source == nil or source == "hud") then
+            missing[#missing+1] = index
+        end
+    end
+    if #missing == 0 then return end
+    layout.shachi_scan_at = now + 4.0
+    shachi_scan_count = shachi_scan_count + 1
+    adapter.log("ShaChi inventory scan: missing=" .. #missing)
+    local ok, textures = pcall(function() return FindAllOf("Texture2D") end)
+    if not ok or type(textures) ~= "table" then
+        adapter.log("ShaChi inventory scan unavailable: " .. tostring(ok))
+        return
+    end
+    local by_name, inventory = {}, {}
+    for _, texture in ipairs(textures) do
+        if is_texture(texture) then
+            local name = texture_name(texture)
+            if type(name) == "string" then
+                by_name[name] = texture
+                if not shachi_scan_logged and name:find("ShaqiWeapon", 1, true) then
+                    inventory[#inventory+1] = name
+                end
+            end
+        end
+    end
+    if not shachi_scan_logged then
+        shachi_scan_logged = true
+        table.sort(inventory)
+        adapter.log("ShaChi inventory textures: "
+            .. (#inventory > 0 and table.concat(inventory, ",") or "none"))
+    end
+    local landed = 0
+    for _, index in ipairs(missing) do
+        local id = layout.shachi_last[index]
+        local art = shachi_art_cache[id]
+        if art then
+            local texture, name
+            for _, wanted in ipairs(card_name_candidates(art)) do
+                if by_name[wanted] then texture, name = by_name[wanted], wanted; break end
+            end
+            if not texture then
+                for candidate_name, candidate in pairs(by_name) do
+                    if candidate_name:sub(1, 2) == "T_"
+                        and not candidate_name:find("Icon_Hud", 1, true)
+                        and candidate_name:find("ShaqiWeapon", 1, true)
+                        and candidate_name:find(art, 1, true) then
+                        texture, name = candidate, candidate_name
+                        break
+                    end
+                end
+            end
+            if texture then
+                shachi_card_cache[id] = texture
+                shachi_card_names[id] = name
+                local asset = object_asset_path(texture)
+                if asset then
+                    shachi_icon_paths[id] = asset
+                    shachi_icon_kinds[id] = "scan"
+                end
+                remember_card_folder(adapter, texture)
+                adapter.log("ShaChi card art learned: slot " .. index .. " = " .. id
+                    .. " (" .. tostring(name) .. ")")
+                layout.shachi_last[index] = nil
+                layout.shachi_source[index] = "card"
+                landed = landed + 1
+            end
+        end
+    end
+    if landed > 0 then
+        adapter.log("ShaChi card art upgraded: " .. landed .. " slot(s)")
+    end
+end
+
+-- v1.3.42: harvest the card-art textures the NATIVE widgets are actually
+-- displaying. Tree walking + reading image.Brush is read-only and bounded;
+-- this is independent of asset paths and of the native getter signatures.
+local function widget_weapon_id(button)
+    local ok, id = pcall(function() return button.WeaponID end)
+    if not ok or not id then return nil end
+    local ok_name, name = pcall(function() return id:ToString() end)
+    if not ok_name or type(name) ~= "string" or name == "" or name == "None" then return nil end
+    return name
+end
+
+local function harvest_button_texture(adapter, button, tag)
+    local id = widget_weapon_id(button)
+    if not id then return nil end
+    local ok_find, image = pcall(find_inner_icon, button)
+    local texture = nil
+    if ok_find and valid(image) then
+        local ok_brush, value = pcall(brush_texture, image)
+        if ok_brush then texture = value end
+    end
+    local name
+    if valid(texture) then
+        name = texture_name(texture)
+        local lower = string.lower(name or "")
+        adapter.harvest_seen = adapter.harvest_seen or {}
+        if not adapter.harvest_seen[id] then
+            adapter.harvest_seen[id] = true
+            adapter.log("ShaChi harvest " .. tag .. " " .. id .. ": "
+                .. tostring(name) .. (is_texture(texture) and " (texture)" or " (not-texture)"))
+        end
+        if is_texture(texture)
+            and not lower:find("icon_hud", 1, true)
+            and not lower:find("t_isnew", 1, true) then
+            local asset = object_asset_path(texture)
+            if asset then
+                shachi_icon_paths[id] = asset
+                shachi_icon_kinds[id] = tag
+            else
+                shachi_native_cache[id] = texture
+                shachi_native_kind[id] = tag
+            end
+            return texture
+        end
+    end
+    return nil
+end
+
+-- Picker pass: every owned Phantom Edge gets a card here, so this is the
+-- reliable way to obtain the card art for ALL slots on the first menu visit.
+-- Bounded to a few cards per tick (tree walking 20+ widgets per card).
+local PICKER_HARVEST_BUDGET = 4
+local function harvest_picker_cards(adapter)
+    if not layout or not layout_host then return false end
+    local panel = layout_host.W_SystemPanel_V1
+    if not valid(panel) or not valid(panel.ButtonGroup) then return true end
+    local group = panel.ButtonGroup
+    local ok_count, count = pcall(function() return group:GetButtonCount() end)
+    if not ok_count or type(count) ~= "number" or count <= 0 then return true end
+    if count > 64 then count = 64 end
+    local cursor = layout.picker_harvest_cursor or 0
+    local learned = 0
+    local stop = math.min(count, cursor + PICKER_HARVEST_BUDGET)
+    for index = cursor, stop - 1 do
+        local ok_button, button = pcall(function() return group:GetButtonBaseAtIndex(index) end)
+        if ok_button and valid(button) then
+            if harvest_button_texture(adapter, button, "picker") then learned = learned + 1 end
+        end
+    end
+    layout.picker_harvest_cursor = stop
+    if learned > 0 then
+        layout.shachi_last = layout.shachi_last or {}
+        for slot_index = 1, 4 do
+            local id = adapter.secondary_slots and adapter.secondary_slots[slot_index]
+            if id and shachi_native_cache[id] then
+                layout.shachi_last[slot_index] = nil
+                pcall(paint_secondary_slot, layout, adapter, slot_index)
+            end
+        end
+    end
+    if stop >= count then
+        adapter.log("ShaChi picker harvest: "
+            .. tostring(layout.picker_harvest_cursor) .. " cards scanned")
+        return true
+    end
+    return false
+end
+
+-- Native equipment screen's own two ShaChi buttons (kept as hidden proxies)
+-- also carry the card art for the natively equipped slots.
+local function harvest_native_buttons(adapter)
+    if not layout then return end
+    for _, button in ipairs(layout.shachi or {}) do
+        if valid(button) then pcall(harvest_button_texture, adapter, button, "native") end
+    end
+end
 local function update_buttons(layout, adapter, host)
     for index, button in ipairs(layout.buttons) do
         local id = adapter.slots[index] or "None"
@@ -831,11 +1468,6 @@ local function update_buttons(layout, adapter, host)
                 -- lookups and hard-crashes the game (observed ~0.25s after
                 -- layout install).
                 pcall(function() button.WeaponID = FName(id) end)
-                -- The donor init streams the main weapon's art in
-                -- asynchronously and paints over our ShaChi icon after this
-                -- pass; schedule one forced repaint once it settles.
-                layout.shachi_repaint_at = layout.shachi_repaint_at or {}
-                layout.shachi_repaint_at[index] = adapter:input_time() + 0.6
             end
             layout.shachi_ids[index] = id
         end
@@ -900,26 +1532,56 @@ local function update_buttons(layout, adapter, host)
                 end
             end
         end
-        -- Icon maintenance. Normally re-asserted every 2s; right after an
-        -- assignment a fast 0.1s re-assert window runs for 2s so a late native
-        -- repaint cannot leave the old card art on screen.
-        layout.shachi_assert_at = layout.shachi_assert_at or {}
+        -- Icon update: repaint only when the slot id actually changed. The old
+        -- 2s / 0.1s re-assert loop rebuilt an identical brush over and over
+        -- (SetBrushFromTexture recreates the Slate resource) and re-ran the
+        -- native icon find table -- that was the visible hitch on icon
+        -- switches. The very first paint waits until the equipment panel has
+        -- finished its open animation, so the art is not painted mid-animation.
         local now = adapter:input_time()
-        local fast = layout.shachi_fast_until and now < layout.shachi_fast_until
-        if id ~= "None" and now >= (layout.shachi_assert_at[index] or 0) then
-            layout.shachi_assert_at[index] = now + (fast and 0.1 or 2.0)
-            layout.shachi_last[index] = nil
-        end
-        local repaint_at = layout.shachi_repaint_at and layout.shachi_repaint_at[index]
-        if repaint_at and now >= repaint_at then
-            -- Recurring: re-assert the donor-art fixes every second while
-            -- the menu is open, in case the BP re-shows ShadowImage.
-            layout.shachi_repaint_at[index] = now + 1.0
-            layout.shachi_last[index] = nil
-        end
-        if layout.shachi_last[index] ~= id then
+        if layout.shachi_last[index] ~= id
+            and (not layout.shachi_first_paint_at or now >= layout.shachi_first_paint_at) then
             paint_secondary_slot(layout, adapter, index)
         end
+        -- Bounded settle guard: only just after the layout install or a live
+        -- switch (~1s, 0.1s cadence) re-assert the brush and identity
+        -- transforms so a late native repaint or open animation cannot leave
+        -- stale/rotated art. Outside this window nothing periodic runs.
+        if layout.shachi_guard_until and now < layout.shachi_guard_until then
+            layout.shachi_assert_at = layout.shachi_assert_at or {}
+            if now >= (layout.shachi_assert_at[index] or 0) then
+                layout.shachi_assert_at[index] = now + 0.1
+                local repaired = reassert_icon_transform(layout, index)
+                if repaired and not (layout.shachi_repair_logged
+                    and layout.shachi_repair_logged[index]) then
+                    layout.shachi_repair_logged = layout.shachi_repair_logged or {}
+                    layout.shachi_repair_logged[index] = true
+                    adapter.log("ShaChi card transform repaired: slot " .. index)
+                end
+                -- Cheap when the texture is already on the brush (address
+                -- compare); still heals a late native brush repaint.
+                if id ~= "None" and layout.shachi_last[index] == id then
+                    local external = layout.shachi_images and layout.shachi_images[index]
+                    if valid(external) then pcall(set_shachi_icon, adapter, id, external) end
+                end
+            end
+        end
+        -- v1.3.40: no timed FindAllOf("Texture2D") retries here (the v1.3.37/38
+        -- repaint lag). Missing art is learned by scan_card_inventory() once the
+        -- open animation has settled; the brush is only rebuilt on real change.
+        -- Cheap (transform only, no brush rebuild) maintenance: once a
+        -- second re-check the counter-rotation so a late parent animation
+        -- cannot leave the art rotated.
+        layout.shachi_slow_at = layout.shachi_slow_at or 0
+        if now >= layout.shachi_slow_at then
+            layout.shachi_slow_at = now + 1.0
+            for slow_index = 1, 4 do
+                pcall(reassert_icon_transform, layout, slow_index)
+            end
+        end
+        -- One-shot post-animation check: log the overlay/parent angle chain
+        -- after the equipment screen has finished opening, so a persistent
+        -- rotation can be told apart from the entrance animation.
     end
 end
 
@@ -1015,11 +1677,18 @@ function M.attach(adapter)
         layout.shachi_last = layout.shachi_last or {}
         layout.shachi_assert_at = layout.shachi_assert_at or {}
         layout.shachi_last[index] = nil
-        layout.shachi_inner[index] = nil
         layout.shachi_assert_at[index] = 0
-        layout.shachi_ids[index] = nil
         local ok_time, now = pcall(function() return adapter:input_time() end)
-        layout.shachi_fast_until = ((ok_time and type(now) == "number" and now) or 0) + 2.0
+        now = (ok_time and type(now) == "number" and now) or 0
+        -- Live switch: make one cheap preload attempt for the newly assigned
+        -- weapon (its card art may have been streamed in by the picker), then
+        -- paint immediately. No inner-icon tree walk and no InitMainWeapon
+        -- re-run here (both were hitch/crash sources).
+        pcall(prewarm_shachi_cards, adapter,
+            adapter.secondary_slots and adapter.secondary_slots[index] or nil, now)
+        layout.shachi_first_paint_at = 0
+        layout.shachi_guard_until = now + 1.0
+        layout.shachi_settle_at = now + 1.5
         local ok, problem = pcall(paint_secondary_slot, layout, adapter, index)
         if not ok and not layout.shachi_paint_warned then
             layout.shachi_paint_warned = true
@@ -1454,11 +2123,16 @@ function M.attach(adapter)
             end
             layout = {buttons={},companions={},ids={},shachi={},shachi_boxes={},shachi_buttons={},
                 shachi_gems={},shachi_badges={},shachi_badge_boxes={},shachi_badge_moved={},
-                shachi_backdrops={},
+                shachi_backdrops={},shachi_stacks={},
                 shachi_ids={},shachi_images={},shachi_inner={},shachi_icon_done={},shachi_icon_warned={},
                 shachi_last={}}
             layout_host = host
             make_layout(layout,self,host)
+            -- Do not paint during the native open animation; start re-asserting
+            -- right after it settles.
+            layout.shachi_first_paint_at = now
+            layout.shachi_guard_until = now + 1.2
+            layout.shachi_settle_at = now + 1.6
             update_buttons(layout,self,host)
             layout.buttons[1]:PBZSetSelected(true)
             layout.buttons[1]:SetUserFocus(self.pc)
@@ -1466,7 +2140,18 @@ function M.attach(adapter)
         end
         if in_picker(layout_host) then
             local entered = not layout.was_picker
-            if entered then picker_marker, picker_last_card, picker_last_id, picker_mouse_down = nil, nil, nil, nil end
+            if entered then
+                picker_marker, picker_last_card, picker_last_id, picker_mouse_down = nil, nil, nil, nil
+                -- v1.3.40: the native picker builds a card for every owned
+                -- Phantom Edge, so its card-art textures get loaded here even
+                -- for slots the native HUD never shows. Schedule one capped
+                -- inventory pass a moment after the picker opens to learn them.
+                layout.shachi_picker_scan_at = now + 0.8
+            end
+            if layout.shachi_picker_scan_at and now >= layout.shachi_picker_scan_at then
+                layout.shachi_picker_scan_at = nil
+                pcall(scan_card_inventory, adapter, layout, true)
+            end
             layout.was_picker = true
             opens_until,preview_click,shachi_click = nil,nil,nil
             layout.preview_slot,layout.preview_id,layout.hovered = nil,nil,nil
@@ -1734,7 +2419,71 @@ function M.attach(adapter)
     local failed
     function adapter:update_equipment()
         if failed then return end
+        -- v1.3.40: preload Phantom Edge card art while the menu is closed, so
+        -- the first equipment open paints the real card texture immediately.
+        pcall(function()
+            if not valid(self.backpack) then return end
+            local ok_time, now = pcall(function() return self:input_time() end)
+            prewarm_shachi_cards(self, nil, (ok_time and type(now) == "number") and now or 0)
+        end)
         local ok, problem = pcall(update,self)
+        -- v1.3.42: menu maintenance that must run every tick even when the
+        -- native flow makes update() return early (the v1.3.40/41 logs showed
+        -- the settle/inventory code inside update_buttons never executed).
+        if not failed then
+            pcall(function()
+                if not valid(self.backpack) then return end
+                local ok_time, now = pcall(function() return self:input_time() end)
+                now = (ok_time and type(now) == "number") and now or 0
+                if layout then
+                    if layout.shachi_settle_at and now >= layout.shachi_settle_at then
+                        layout.shachi_settle_at = nil
+                        for settle_index = 1, 4 do
+                            pcall(log_icon_chain, layout, adapter, settle_index)
+                        end
+                        if not shachi_settle_logged then
+                            shachi_settle_logged = true
+                            local sources = {}
+                            for settle_index = 1, 4 do
+                                sources[#sources+1] = tostring(settle_index) .. "="
+                                    .. tostring(layout.shachi_source
+                                        and layout.shachi_source[settle_index] or "?")
+                            end
+                            adapter.log("ShaChi settle sources: "
+                                .. table.concat(sources, ","))
+                        end
+                        for slot_index = 1, 4 do
+                            local id = self.secondary_slots and self.secondary_slots[slot_index]
+                            if id and shachi_icon_paths[id] == false then
+                                shachi_icon_paths[id] = nil
+                            end
+                        end
+                        pcall(harvest_native_buttons, adapter)
+                        for slot_index = 1, 4 do
+                            local id = self.secondary_slots and self.secondary_slots[slot_index]
+                            if id and shachi_native_cache[id] then
+                                layout.shachi_last[slot_index] = nil
+                                pcall(paint_secondary_slot, layout, adapter, slot_index)
+                            end
+                        end
+                        pcall(scan_card_inventory, adapter, layout)
+                    end
+                    local in_native_picker = in_picker(layout_host)
+                    if in_native_picker and not layout.picker_harvested then
+                        if not layout.picker_harvest_at then layout.picker_harvest_at = now + 0.6 end
+                    elseif not in_native_picker then
+                        layout.picker_harvested = nil
+                        layout.picker_harvest_at = nil
+                        layout.picker_harvest_cursor = nil
+                    end
+                    if layout.picker_harvest_at and not layout.picker_harvested
+                        and now >= layout.picker_harvest_at then
+                        local ok_done, done = pcall(harvest_picker_cards, adapter)
+                        if ok_done and done then layout.picker_harvested = true end
+                    end
+                end
+            end)
+        end
         if not ok then
             failed = true
             self.log("Equipment shortcuts unavailable: " .. tostring(problem))

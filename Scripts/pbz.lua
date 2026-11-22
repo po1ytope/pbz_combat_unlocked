@@ -1245,8 +1245,8 @@ function M:notify(message)
     self.log(message)
     if not self.config.ShowMessages then return end
     pcall(function()
-        find("/Script/Engine.Default__KismetSystemLibrary"):PrintString(self.pawn, "TwinQuadArsenal: " .. message,
-            true, false, {R = 0.85, G = 0.8, B = 0.6, A = 1}, 2, FName("TwinQuadArsenal"))
+        find("/Script/Engine.Default__KismetSystemLibrary"):PrintString(self.pawn, "pbz_combat_unlocked: " .. message,
+            true, false, {R = 0.85, G = 0.8, B = 0.6, A = 1}, 2, FName("pbz_combat_unlocked"))
     end)
 end
 
