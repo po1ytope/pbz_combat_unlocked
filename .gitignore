@@ -1,7 +1,11 @@
-# Runtime state written by the mod at launch (safe to delete).
-Scripts/state.json
+# Mod runtime state / user loadouts
+ue4ss/Mods/pbz_combat_unlocked/Scripts/state.json
+ue4ss/Mods/pbz_combat_unlocked/Scripts/loadout.ini
+ue4ss/Mods/pbz_combat_unlocked/Scripts/secondary-loadout.ini
 
-# Logs / OS noise
+# Runtime logs / crash dumps (not part of the distribution)
+ue4ss/UE4SS.log
+ue4ss/crash_*.dmp
 *.log
 Thumbs.db
 desktop.ini
