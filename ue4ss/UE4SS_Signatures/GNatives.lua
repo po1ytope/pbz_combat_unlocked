@@ -1,7 +1,8 @@
--- PBZ Steam builds 26266538 and 26367565; UE4SS 1183/cdbc0b66.
+-- PBZ Steam builds 26266538, 26367565 and 26936481; UE4SS 1183/cdbc0b66.
 -- Audited EXE SHA-256 identities (documentation, not runtime hash checks):
 -- 26266538: 7b4fcd286a350780faf0824d73aa150b21cbf1bccde883e6a96386cbe09973b4
 -- 26367565: 4415933ce33476f14c837abb61a1b60af8b78cd81783896501913a7aac69e423
+-- 26936481: 044f0c0436ea59b09c542a06cf7efda6d79513c6694e8718c5dfff57745d4bf7
 -- Unknown builds are refused; preserve the PE, section and RIP cross-checks.
 local Pattern = "48 89 5C 24 20 56 57 41 56 48 83 EC 70 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 60 48 8B 42 20 4C 8D 35 ?? ?? ?? ?? 48 8B 72 10 49 8B F8 48 8B DA 80 38 04 74 40 48 8B D0 0F 1F 80 00 00 00 00 80 BB A1 00 00 00 00 48 8B C2 75 5C 0F B6 0A 48 8D 42 01 48 89 43 20 4C 8D 44 24 20 48 8B D3 4D 8B 0C CE 48 8B 4B 18 41 FF D1 48 8B 43 20 48 8B D0 80 38 04 75 CA 80 BB A1 00 00 00 00 75 29 48 FF C0 48 89 43 20 0F B6 08 48 FF C0 48 89 43 20 80 F9 0B 74 7F 4D 8B 0C CE 4C 8B C7 48 8B 4B 18 48 8B D3 41 FF D1 EB 6C"
 local Builds = {
@@ -9,6 +10,8 @@ local Builds = {
         FunctionRVA = 0x01631900, TableRVA = 0x0D9F9E20, StepRVA = 0x01633E20, RegistrationRVA = 0x0F90B6F5},
     {Id = 26367565, Timestamp = 1793568319, ImageSize = 504082432,
         FunctionRVA = 0x01630DC0, TableRVA = 0x0DA6EE20, StepRVA = 0x01633300, RegistrationRVA = 0x0F88C5C5},
+    {Id = 26936481, Timestamp = 1795633005, ImageSize = 490778624,
+        FunctionRVA = 0x01633580, TableRVA = 0x0DA66E20, StepRVA = 0x01635AC0, RegistrationRVA = 0x0F8AA2C5},
 }
 -- EX_Max is 0xFF: 255 eight-byte entries; index 255 is outside this array.
 local EntryCount = 0xFF
@@ -112,6 +115,6 @@ function OnMatchFound(address)
         if not contains(executable, handler, 1) then return nil end
     end
 
-    print(string.format("[PBZ 1.0.3] GNatives resolved: 0x%X (255 executable entries, Steam build %d)", native_table, build.Id))
+    print(string.format("[PBZ] GNatives resolved: 0x%X (255 executable entries, Steam build %d)", native_table, build.Id))
     return native_table
 end

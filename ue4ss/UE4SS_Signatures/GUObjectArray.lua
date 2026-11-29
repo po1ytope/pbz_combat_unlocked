@@ -1,7 +1,8 @@
--- PBZ Steam builds 26266538 and 26367565; UE4SS 1183/cdbc0b66.
+-- PBZ Steam builds 26266538, 26367565 and 26936481; UE4SS 1183/cdbc0b66.
 -- Audited EXE SHA-256 identities (documentation, not runtime hash checks):
 -- 26266538: 7b4fcd286a350780faf0824d73aa150b21cbf1bccde883e6a96386cbe09973b4
 -- 26367565: 4415933ce33476f14c837abb61a1b60af8b78cd81783896501913a7aac69e423
+-- 26936481: 044f0c0436ea59b09c542a06cf7efda6d79513c6694e8718c5dfff57745d4bf7
 -- Unknown builds are refused; preserve the PE, section and RIP cross-checks.
 local Pattern = "48 89 5C 24 08 57 48 83 EC 20 48 C7 41 10 00 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 01 B8 FF FF FF FF 89 41 08 4C 8B D2 48 8B D9 45 84 C0 74 0F 8B 05 ?? ?? ?? ?? 89 41 08 8B 05 ?? ?? ?? ?? 44 8D 40 01 44 89 41 08 44 3B 05 ?? ?? ?? ?? 7D 3D 90 41 0F B7 C0 41 8B C8 48 C1 E9 10 48 8D 14 40 48 8B 05 ?? ?? ?? ?? 48 8B 0C C8 48 83 7C D1 08 00 48 8D 04 D1 75 12 41 FF C0 44 89 43 08 44 3B 05 ?? ?? ?? ?? 7C CA EB 04 48 89 43 10 4C 89 53 18 44 89 4B 20"
 local Builds = {
@@ -9,6 +10,8 @@ local Builds = {
         FunctionRVA = 0x014EBAE0, GlobalRVA = 0x0DDB3C40},
     {Id = 26367565, Timestamp = 1793568319, ImageSize = 504082432,
         FunctionRVA = 0x014EAE70, GlobalRVA = 0x0DE28C50},
+    {Id = 26936481, Timestamp = 1795633005, ImageSize = 490778624,
+        FunctionRVA = 0x014ED630, GlobalRVA = 0x0DE22C50},
 }
 
 local function u32(address)
@@ -89,6 +92,6 @@ function OnMatchFound(address)
     if rip(address, 73, 77) ~= global + 0x20 then return nil end
     if rip(address, 98, 102) ~= global + 0x18 then return nil end
     if rip(address, 128, 132) ~= global + 0x20 then return nil end
-    print(string.format("[PBZ 1.0.3] GUObjectArray resolved: 0x%X (Steam build %d)", global, build.Id))
+    print(string.format("[PBZ] GUObjectArray resolved: 0x%X (Steam build %d)", global, build.Id))
     return global
 end

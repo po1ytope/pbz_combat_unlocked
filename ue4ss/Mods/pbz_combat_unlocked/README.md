@@ -1,4 +1,4 @@
-# pbz_combat_unlocked v1.0.0
+# pbz_combat_unlocked v1.0.1
 
 [English](#english) | [中文](#中文)
 
@@ -7,7 +7,7 @@
 <a id="english"></a>
 ## English
 
-A weapon / Phantom Edge expansion mod for **Phantom Blade Zero** (PC Steam, version 1.0.3): **4 main weapons + 4 Phantom Edges (secondary weapons) in an 8-slot system, no-cooldown seamless switching, dodge-cancelled weapon switching, and combo carry across weapon switches.**
+A weapon / Phantom Edge expansion mod for **Phantom Blade Zero** (PC Steam, currently adapted to build 26936481): **4 main weapons + 4 Phantom Edges (secondary weapons) in an 8-slot system, no-cooldown seamless switching, dodge-cancelled weapon switching, and combo carry across weapon switches.**
 
 ## Features
 
@@ -72,7 +72,7 @@ This mod is an **improved, consolidated version of PhantomArsenal and TwinQuadAr
 
 ## Requirements
 
-- Phantom Blade Zero (PC Steam) **1.0.3** (build 26367565). Major game updates may change the native UI and require a mod update.
+- Phantom Blade Zero (PC Steam), currently adapted to **Steam build 26936481** (November 2026 update). Older builds 26266538 / 26367565 remain in the UE4SS signature map. Further game updates may change the native UI or binary and require a fresh audit; unmapped builds are refused.
 - The repository already bundles UE4SS 1195 (KintaroModding build); see Download & Installation below.
 
 ## Download & Installation
@@ -84,7 +84,7 @@ This mod is an **improved, consolidated version of PhantomArsenal and TwinQuadAr
    `...\Steam\steamapps\common\PBZ\platform\steam\` (next to `PBZ.exe`).
    - If you already have UE4SS installed: keep your existing `ue4ss\Mods` contents and just add `ue4ss\Mods\pbz_combat_unlocked` (you can skip `dwmapi.dll` / `UE4SS.dll` if the versions match).
 4. Make sure `...\platform\steam\ue4ss\Mods\pbz_combat_unlocked\enabled.txt` exists (content doesn't matter; UE4SS only checks that the file exists).
-5. Launch the game through Steam and load a save. The mod is loaded when `...\platform\steam\ue4ss\UE4SS.log` contains `[pbz_combat_unlocked] v1.0.0 loaded.`
+5. Launch the game through Steam and load a save. The mod is loaded when `...\platform\steam\ue4ss\UE4SS.log` contains `[pbz_combat_unlocked] v1.0.1 loaded.`
 
 ### Option B: git clone
 ```bash
@@ -128,7 +128,7 @@ The mod is pure UE4SS Lua: it does not modify any game files, and persistent slo
 
 After launch / entering combat, `platform\steam\ue4ss\UE4SS.log` should contain:
 
-- `[pbz_combat_unlocked] v1.0.0 loaded.`
+- `[pbz_combat_unlocked] v1.0.1 loaded.`
 - `State directory: <mod Scripts path>`
 - `Player profile switch mapping: IA_SwitchWeapon -> <your key>` (same for Phantom Edge)
 - `Cycle keys (main-weapon): ...` / `Cycle keys (Phantom Edge): ...`
@@ -240,7 +240,7 @@ Configuration supports hot reload: save the file and reopen the related screen t
 
 ## 环境要求
 
-- 《影之刃零》PC Steam 版 **1.0.3**（build 26367565）。游戏大版本更新后原生界面可能变化，mod 或需跟随更新
+- 《影之刃零》PC Steam 版，当前已适配 **Steam build 26936481**（2026-11 更新后的版本）；旧 build 26266538 / 26367565 仍保留在 UE4SS 签名映射中可继续识别。游戏再次更新后原生界面与二进制可能变化，mod 或需跟随重新审计，未列入映射的 build 会被直接拒绝
 - [UE4SS 1195 for Phantom Blade Zero](https://github.com/KintaroModding/ue4ss/releases/tag/v3.0.1-1195-g1ceefac8)（KintaroModding 构建版）
 
 ## 下载与安装
@@ -252,7 +252,7 @@ Configuration supports hot reload: save the file and reopen the related screen t
    `...\Steam\steamapps\common\PBZ\platform\steam\`（与 `PBZ.exe` 同级）
    - 之前装过 UE4SS 的话：保留你原有的 `ue4ss\Mods` 内容，只需把本仓库的 `ue4ss\Mods\pbz_combat_unlocked` 放进去即可（`dwmapi.dll` / `UE4SS.dll` 版本一致可跳过）
 4. 确认 `...\platform\steam\ue4ss\Mods\pbz_combat_unlocked\enabled.txt` 存在（内容随意，UE4SS 只检查文件是否存在）
-5. 通过 Steam 启动游戏并读取存档，`...\platform\steam\ue4ss\UE4SS.log` 中出现 `[pbz_combat_unlocked] v1.0.0 loaded.` 即安装成功
+5. 通过 Steam 启动游戏并读取存档，`...\platform\steam\ue4ss\UE4SS.log` 中出现 `[pbz_combat_unlocked] v1.0.1 loaded.` 即安装成功
 
 ### 方式 B：git clone
 ```bash
@@ -295,7 +295,7 @@ git clone https://github.com/po1ytope/pbz_combat_unlocked.git
 
 启动/进战斗后 `platform\steam\ue4ss\UE4SS.log` 里应该能看到：
 
-- `[pbz_combat_unlocked] v1.0.0 loaded.`
+- `[pbz_combat_unlocked] v1.0.1 loaded.`
 - `State directory: <mod Scripts 路径>`
 - `Player profile switch mapping: IA_SwitchWeapon -> <你的键>`（影之武装同理）
 - `Cycle keys (main-weapon): ...` / `Cycle keys (Phantom Edge): ...`（最终参与循环的键）
